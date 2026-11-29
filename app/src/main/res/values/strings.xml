@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Jarvis Mobile</string>
+    <string name="orb_content_description">JARVIS Holographic Core Orb</string>
+    <string name="hud_backdrop_description">Holographic HUD Background</string>
+    <string name="mic_permission_rationale">Microphone access is required for JARVIS voice recognition.</string>
+    <string name="local_storage_warning">Local-only storage: Projects, tasks, and memories live on this device. Uninstalling the app or clearing storage removes them unless you export a ZIP or JSON backup.</string>
+</resources>

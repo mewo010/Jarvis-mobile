@@ -1,0 +1,6 @@
+{
+  "name": "Jarvis Mobile",
+  "description": "Zero-cost personal AI assistant, voice companion, and mobile software developer built for Android.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

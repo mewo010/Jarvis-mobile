@@ -1,0 +1,819 @@
+package com.example.ui
+
+import android.app.Application
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.ai.AiGenerationResult
+import com.example.ai.AiRepository
+import com.example.ai.GeneratedProjectSpec
+import com.example.ai.OrbState
+import com.example.ai.SensitiveDataGuard
+import com.example.data.local.AppDatabase
+import com.example.data.local.ChatMessageEntity
+import com.example.data.local.JarvisPreferences
+import com.example.data.local.JarvisRepository
+import com.example.data.local.MemoryEntity
+import com.example.data.local.ProjectEntity
+import com.example.data.local.ProjectFileEntity
+import com.example.data.local.ProjectWithFiles
+import com.example.data.local.SettingsDataStore
+import com.example.data.local.TaskEntity
+import com.example.data.local.TaskWithSteps
+import com.example.export.ExportResult
+import com.example.export.HtmlPreviewSanitizer
+import com.example.export.ZipExporter
+import com.example.research.ResearchSource
+import com.example.research.WebResearchRepository
+import com.example.voice.JarvisVoiceManager
+import com.example.voice.VoiceOption
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+data class SensitivePromptWarning(
+    val originalPrompt: String,
+    val reasons: List<String>,
+    val fromVoice: Boolean
+)
+
+data class StorageStats(
+    val projectCount: Int = 0,
+    val fileCount: Int = 0,
+    val memoryCount: Int = 0,
+    val taskCount: Int = 0,
+    val messageCount: Int = 0,
+    val estimatedKb: Long = 0L
+)
+
+class JarvisViewModel(application: Application) : AndroidViewModel(application) {
+    private val db = AppDatabase.getInstance(application)
+    private val settingsDataStore = SettingsDataStore(application)
+    private val repository = JarvisRepository(
+        projectDao = db.projectDao(),
+        taskDao = db.taskDao(),
+        memoryDao = db.memoryDao(),
+        chatDao = db.chatDao(),
+        settingsDataStore = settingsDataStore
+    )
+    private val aiRepository = AiRepository()
+    private val researchRepository = WebResearchRepository()
+    val voiceManager = JarvisVoiceManager(application)
+
+    val chatMessages: StateFlow<List<ChatMessageEntity>> = repository.chatMessages
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val projects: StateFlow<List<ProjectWithFiles>> = repository.allProjectsWithFiles
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allFiles: StateFlow<List<ProjectFileEntity>> = repository.allFiles
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val tasks: StateFlow<List<TaskWithSteps>> = repository.allTasksWithSteps
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val memories: StateFlow<List<MemoryEntity>> = repository.allMemories
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val preferences: StateFlow<JarvisPreferences> = repository.preferences
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), JarvisPreferences())
+
+    val isListening: StateFlow<Boolean> = voiceManager.isListening
+    val isSpeaking: StateFlow<Boolean> = voiceManager.isSpeaking
+    val rmsLevel: StateFlow<Float> = voiceManager.rmsLevel
+    val partialTranscript: StateFlow<String> = voiceManager.partialTranscript
+    val voiceError: StateFlow<String?> = voiceManager.voiceError
+    val availableVoices: StateFlow<List<VoiceOption>> = voiceManager.availableVoices
+    val isRecognitionAvailable: StateFlow<Boolean> = voiceManager.isRecognitionAvailable
+    val ttsReady: StateFlow<Boolean> = voiceManager.ttsReady
+
+    private val _isThinking = MutableStateFlow(false)
+    val isThinking: StateFlow<Boolean> = _isThinking.asStateFlow()
+
+    private val _isWorking = MutableStateFlow(false)
+    val isWorking: StateFlow<Boolean> = _isWorking.asStateFlow()
+
+    private val _devStageLabel = MutableStateFlow("")
+    val devStageLabel: StateFlow<String> = _devStageLabel.asStateFlow()
+
+    private val _lastError = MutableStateFlow<String?>(null)
+    val lastError: StateFlow<String?> = _lastError.asStateFlow()
+
+    private val _lastQuotaExceeded = MutableStateFlow(false)
+    val lastQuotaExceeded: StateFlow<Boolean> = _lastQuotaExceeded.asStateFlow()
+
+    private val _lastPromptForRetry = MutableStateFlow<String?>(null)
+
+    private val _pendingSensitiveWarning = MutableStateFlow<SensitivePromptWarning?>(null)
+    val pendingSensitiveWarning: StateFlow<SensitivePromptWarning?> = _pendingSensitiveWarning.asStateFlow()
+
+    private val _selectedProjectId = MutableStateFlow<Long?>(null)
+    val selectedProjectId: StateFlow<Long?> = _selectedProjectId.asStateFlow()
+
+    private val _latestGeneratedProjectId = MutableStateFlow<Long?>(null)
+    val latestGeneratedProjectId: StateFlow<Long?> = _latestGeneratedProjectId.asStateFlow()
+
+    private val _previewHtmlContent = MutableStateFlow<Pair<String, String>?>(null)
+    val previewHtmlContent: StateFlow<Pair<String, String>?> = _previewHtmlContent.asStateFlow()
+
+    private val _exportResult = MutableStateFlow<ExportResult?>(null)
+    val exportResult: StateFlow<ExportResult?> = _exportResult.asStateFlow()
+
+    private val _statusBanner = MutableStateFlow<String?>(null)
+    val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+    // Research State
+    private val _isResearching = MutableStateFlow(false)
+    val isResearching: StateFlow<Boolean> = _isResearching.asStateFlow()
+
+    private val _researchSources = MutableStateFlow<List<ResearchSource>>(emptyList())
+    val researchSources: StateFlow<List<ResearchSource>> = _researchSources.asStateFlow()
+
+    private val _researchReport = MutableStateFlow("")
+    val researchReport: StateFlow<String> = _researchReport.asStateFlow()
+
+    private val _researchWarnings = MutableStateFlow<List<String>>(emptyList())
+    val researchWarnings: StateFlow<List<String>> = _researchWarnings.asStateFlow()
+
+    private val _lastResearchQuery = MutableStateFlow("")
+    val lastResearchQuery: StateFlow<String> = _lastResearchQuery.asStateFlow()
+
+    val orbState: StateFlow<OrbState> = combine(
+        isListening,
+        isSpeaking,
+        _isWorking,
+        _isThinking,
+        _lastError
+    ) { listening, speaking, working, thinking, err ->
+        when {
+            listening -> OrbState.LISTENING
+            working -> OrbState.WORKING
+            thinking -> OrbState.THINKING
+            speaking -> OrbState.SPEAKING
+            err != null -> OrbState.ERROR
+            else -> OrbState.IDLE
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), OrbState.IDLE)
+
+    val storageStats: StateFlow<StorageStats> = combine(
+        projects,
+        allFiles,
+        memories,
+        tasks,
+        chatMessages
+    ) { projList, fileList, memList, taskList, msgList ->
+        val totalChars = fileList.sumOf { it.content.length.toLong() } +
+            memList.sumOf { (it.title.length + it.content.length).toLong() } +
+            msgList.sumOf { it.content.length.toLong() }
+        StorageStats(
+            projectCount = projList.size,
+            fileCount = fileList.size,
+            memoryCount = memList.size,
+            taskCount = taskList.size,
+            messageCount = msgList.size,
+            estimatedKb = (totalChars / 1024L).coerceAtLeast(if (totalChars > 0) 1L else 0L)
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StorageStats())
+
+    private var chatJob: Job? = null
+    private var devJob: Job? = null
+    private var taskJob: Job? = null
+
+    fun isNetworkAvailable(): Boolean {
+        val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    fun sendChatMessage(rawPrompt: String, speakReply: Boolean = false, bypassSensitiveCheck: Boolean = false) {
+        val trimmed = rawPrompt.trim()
+        if (trimmed.isBlank()) return
+
+        if (!bypassSensitiveCheck) {
+            val scan = SensitiveDataGuard.scan(trimmed)
+            if (scan.hasSensitiveData) {
+                _pendingSensitiveWarning.value = SensitivePromptWarning(
+                    originalPrompt = trimmed,
+                    reasons = scan.matchedReasons,
+                    fromVoice = speakReply
+                )
+                return
+            }
+        }
+
+        _pendingSensitiveWarning.value = null
+        _lastError.value = null
+        _lastQuotaExceeded.value = false
+        _lastPromptForRetry.value = trimmed
+
+        chatJob?.cancel()
+        chatJob = viewModelScope.launch {
+            _isThinking.value = true
+            val prefs = preferences.first()
+            val historySnapshot = repository.getChatSnapshot()
+            val enabledMemories = repository.getEnabledMemories()
+
+            repository.insertChatMessage(
+                ChatMessageEntity(
+                    role = "user",
+                    content = trimmed,
+                    modelUsed = prefs.selectedModelId
+                )
+            )
+
+            val modelMsgId = repository.insertChatMessage(
+                ChatMessageEntity(
+                    role = "model",
+                    content = "",
+                    modelUsed = prefs.selectedModelId
+                )
+            )
+
+            val buffer = StringBuilder()
+            try {
+                aiRepository.streamChatReply(
+                    history = historySnapshot,
+                    userPrompt = trimmed,
+                    memories = enabledMemories,
+                    modelId = prefs.selectedModelId
+                ).collect { chunk ->
+                    buffer.append(chunk)
+                    repository.updateChatMessage(
+                        ChatMessageEntity(
+                            id = modelMsgId,
+                            role = "model",
+                            content = buffer.toString(),
+                            modelUsed = prefs.selectedModelId
+                        )
+                    )
+                }
+
+                val finalReply = buffer.toString().ifBlank {
+                    "I received an empty response. Please try phrasing your request again."
+                }
+                repository.updateChatMessage(
+                    ChatMessageEntity(
+                        id = modelMsgId,
+                        role = "model",
+                        content = finalReply,
+                        modelUsed = prefs.selectedModelId
+                    )
+                )
+                if (speakReply && prefs.autoSpeakInVoiceMode) {
+                    voiceManager.speak(
+                        text = finalReply,
+                        rate = prefs.speechRate,
+                        pitch = prefs.speechPitch,
+                        preferredVoiceName = prefs.preferredVoiceName
+                    )
+                }
+            } catch (e: CancellationException) {
+                if (buffer.isBlank()) {
+                    repository.updateChatMessage(
+                        ChatMessageEntity(
+                            id = modelMsgId,
+                            role = "model",
+                            content = "[Cancelled by user]",
+                            modelUsed = prefs.selectedModelId,
+                            isError = true
+                        )
+                    )
+                }
+                throw e
+            } catch (e: Exception) {
+                val err = aiRepository.classifyException(e)
+                _lastError.value = err.message
+                _lastQuotaExceeded.value = err.isQuotaExceeded
+                val preserved = if (buffer.isNotBlank()) {
+                    "${buffer}\n\n[Interrupted: ${err.message}]"
+                } else {
+                    err.message
+                }
+                repository.updateChatMessage(
+                    ChatMessageEntity(
+                        id = modelMsgId,
+                        role = "model",
+                        content = preserved,
+                        modelUsed = prefs.selectedModelId,
+                        isError = true
+                    )
+                )
+            } finally {
+                _isThinking.value = false
+            }
+        }
+    }
+
+    fun resolveSensitiveWarning(redact: Boolean) {
+        val warning = _pendingSensitiveWarning.value ?: return
+        _pendingSensitiveWarning.value = null
+        val prompt = if (redact) SensitiveDataGuard.redact(warning.originalPrompt) else warning.originalPrompt
+        sendChatMessage(prompt, speakReply = warning.fromVoice, bypassSensitiveCheck = true)
+    }
+
+    fun dismissSensitiveWarning() {
+        _pendingSensitiveWarning.value = null
+    }
+
+    fun retryLastChat() {
+        val prompt = _lastPromptForRetry.value ?: return
+        sendChatMessage(prompt, speakReply = false, bypassSensitiveCheck = true)
+    }
+
+    fun stopActiveAiOperation() {
+        chatJob?.cancel()
+        devJob?.cancel()
+        taskJob?.cancel()
+        _isThinking.value = false
+        _isWorking.value = false
+        _devStageLabel.value = ""
+    }
+
+    fun clearChatHistory() {
+        viewModelScope.launch {
+            repository.clearChatHistory()
+            _lastError.value = null
+            _lastQuotaExceeded.value = false
+        }
+    }
+
+    // Voice Controls
+    fun startVoiceConversation() {
+        _lastError.value = null
+        voiceManager.startListening { transcript ->
+            sendChatMessage(transcript, speakReply = true)
+        }
+    }
+
+    fun stopVoiceListening() = voiceManager.stopListening()
+    fun interruptSpeech() = voiceManager.stopSpeaking()
+
+    fun speakText(text: String) {
+        viewModelScope.launch {
+            val prefs = preferences.first()
+            voiceManager.speak(
+                text = text,
+                rate = prefs.speechRate,
+                pitch = prefs.speechPitch,
+                preferredVoiceName = prefs.preferredVoiceName
+            )
+        }
+    }
+
+    // AI Software Developer
+    fun buildSoftwareProject(prompt: String, language: String) {
+        val trimmed = prompt.trim()
+        if (trimmed.isBlank()) return
+
+        if (SensitiveDataGuard.scan(trimmed).hasSensitiveData) {
+            _lastError.value = "Sensitive credential pattern detected in project prompt. Please remove secrets before generating code."
+            return
+        }
+
+        devJob?.cancel()
+        devJob = viewModelScope.launch {
+            _isWorking.value = true
+            _lastError.value = null
+            _lastQuotaExceeded.value = false
+            _devStageLabel.value = "Step 1/4: Analyzing requirements & designing architecture..."
+
+            val prefs = preferences.first()
+            val memoriesSnapshot = repository.getEnabledMemories()
+
+            val taskId = repository.createTaskWithSteps(
+                task = TaskEntity(
+                    title = "Build $language: ${trimmed.take(40)}",
+                    prompt = trimmed,
+                    status = "RUNNING"
+                ),
+                stepDescriptions = listOf(
+                    "Understand requirements & target stack ($language)",
+                    "Design folder structure & architecture plan",
+                    "Generate source files, dependencies, and README.md",
+                    "Save project to local library for inspection & ZIP export"
+                )
+            )
+
+            try {
+                _devStageLabel.value = "Step 2/4: Generating architecture, code files & documentation..."
+                when (val result = aiRepository.generateProject(trimmed, language, memoriesSnapshot, prefs.selectedModelId)) {
+                    is AiGenerationResult.Success -> {
+                        _devStageLabel.value = "Step 3/4: Saving files to local Project Library..."
+                        val savedId = persistGeneratedProject(result.data)
+                        _latestGeneratedProjectId.value = savedId
+                        _selectedProjectId.value = savedId
+                        _devStageLabel.value = "Step 4/4: Complete! Project saved locally."
+
+                        val completedTask = repository.getTaskWithSteps(taskId)
+                        if (completedTask != null) {
+                            repository.markAllTaskStepsCompleted(completedTask.steps)
+                            repository.updateTask(
+                                completedTask.task.copy(
+                                    status = "COMPLETED",
+                                    resultSummary = "Created ${result.data.projectName} with ${result.data.files.size} files."
+                                )
+                            )
+                        }
+                        _statusBanner.value = "Project '${result.data.projectName}' saved (${result.data.files.size} files)."
+                    }
+
+                    is AiGenerationResult.Error -> {
+                        _lastError.value = result.message
+                        _lastQuotaExceeded.value = result.isQuotaExceeded
+                        _devStageLabel.value = ""
+                        val failedTask = repository.getTaskWithSteps(taskId)
+                        if (failedTask != null) {
+                            repository.updateTask(
+                                failedTask.task.copy(
+                                    status = "FAILED",
+                                    errorMessage = result.message
+                                )
+                            )
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                val cancelledTask = repository.getTaskWithSteps(taskId)
+                if (cancelledTask != null) {
+                    repository.updateTask(cancelledTask.task.copy(status = "CANCELLED"))
+                }
+                throw e
+            } finally {
+                _isWorking.value = false
+            }
+        }
+    }
+
+    private suspend fun persistGeneratedProject(spec: GeneratedProjectSpec): Long {
+        val projectEntity = ProjectEntity(
+            name = spec.projectName,
+            language = spec.language,
+            summary = spec.summary,
+            architecturePlan = spec.architecturePlan,
+            dependenciesText = spec.dependencies.joinToString("\n"),
+            runInstructions = spec.runInstructions,
+            requiresDesktopToRun = spec.requiresDesktopToRun,
+            readmeMarkdown = spec.readmeMarkdown
+        )
+        val fileEntities = spec.files.map { f ->
+            ProjectFileEntity(
+                projectId = 0,
+                path = f.path,
+                content = f.content,
+                description = f.description
+            )
+        }.toMutableList()
+
+        if (fileEntities.none { it.path.equals("README.md", ignoreCase = true) } && spec.readmeMarkdown.isNotBlank()) {
+            fileEntities.add(
+                ProjectFileEntity(
+                    projectId = 0,
+                    path = "README.md",
+                    content = spec.readmeMarkdown,
+                    description = "Project documentation & run guide"
+                )
+            )
+        }
+        return repository.createProjectWithFiles(projectEntity, fileEntities)
+    }
+
+    fun createBlankProject(name: String, language: String) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            val id = repository.createProjectWithFiles(
+                project = ProjectEntity(
+                    name = name.trim(),
+                    language = language,
+                    summary = "Custom user project created on device.",
+                    architecturePlan = "Root folder with starter file.",
+                    dependenciesText = "None",
+                    runInstructions = "Edit files directly in Files viewer and export ZIP.",
+                    requiresDesktopToRun = language !in listOf("HTML", "CSS", "JavaScript"),
+                    readmeMarkdown = "# ${name.trim()}\n\nCreated with Jarvis Mobile."
+                ),
+                files = listOf(
+                    ProjectFileEntity(
+                        projectId = 0,
+                        path = "README.md",
+                        content = "# ${name.trim()}\n\nLanguage: $language\n",
+                        description = "Documentation"
+                    )
+                )
+            )
+            _selectedProjectId.value = id
+            _statusBanner.value = "Created project '${name.trim()}'"
+        }
+    }
+
+    fun createPwaCloudflareKitProject() {
+        viewModelScope.launch {
+            val spec = ZipExporter.buildPwaCloudflareDeploymentKit()
+            val id = persistGeneratedProject(spec)
+            _selectedProjectId.value = id
+            _latestGeneratedProjectId.value = id
+            _statusBanner.value = "Generated 'Jarvis PWA Cloudflare Kit' in Projects! Open it to export ZIP."
+        }
+    }
+
+    fun selectProject(projectId: Long?) {
+        _selectedProjectId.value = projectId
+    }
+
+    fun updateFileContent(file: ProjectFileEntity, newContent: String) {
+        viewModelScope.launch {
+            repository.updateFileContent(file, newContent)
+            _statusBanner.value = "Saved ${file.path}"
+        }
+    }
+
+    fun addFileToProject(projectId: Long, path: String, content: String) {
+        val cleanPath = path.trim().trimStart('/')
+        if (cleanPath.isBlank()) return
+        viewModelScope.launch {
+            repository.saveFile(
+                ProjectFileEntity(
+                    projectId = projectId,
+                    path = cleanPath,
+                    content = content,
+                    description = "User created file"
+                )
+            )
+            _statusBanner.value = "Added $cleanPath"
+        }
+    }
+
+    fun deleteFile(fileId: Long) {
+        viewModelScope.launch {
+            repository.deleteFile(fileId)
+        }
+    }
+
+    fun deleteProject(projectId: Long) {
+        viewModelScope.launch {
+            if (_selectedProjectId.value == projectId) _selectedProjectId.value = null
+            repository.deleteProject(projectId)
+            _statusBanner.value = "Project deleted from local storage"
+        }
+    }
+
+    fun openHtmlPreview(project: ProjectWithFiles) {
+        val html = HtmlPreviewSanitizer.buildSandboxedHtml(project.files)
+        if (html == null) {
+            _statusBanner.value = "No .html entry file found in this project to preview."
+        } else {
+            _previewHtmlContent.value = project.project.name to html
+        }
+    }
+
+    fun closeHtmlPreview() {
+        _previewHtmlContent.value = null
+    }
+
+    fun exportProjectZip(project: ProjectWithFiles) {
+        viewModelScope.launch {
+            val result = ZipExporter.exportProjectZip(getApplication(), project)
+            _exportResult.value = result
+            _statusBanner.value = result.message
+        }
+    }
+
+    fun exportWorkspaceBackup() {
+        viewModelScope.launch {
+            val result = ZipExporter.exportWorkspaceBackup(
+                context = getApplication(),
+                projects = repository.getAllProjectsSnapshot(),
+                memories = repository.getEnabledMemories(),
+                tasks = tasks.value
+            )
+            _exportResult.value = result
+            _statusBanner.value = result.message
+        }
+    }
+
+    fun clearExportResult() {
+        _exportResult.value = null
+    }
+
+    // Task Manager
+    fun createAiTask(goal: String) {
+        val trimmed = goal.trim()
+        if (trimmed.isBlank()) return
+        taskJob?.cancel()
+        taskJob = viewModelScope.launch {
+            _isThinking.value = true
+            _lastError.value = null
+            val prefs = preferences.first()
+            val memoriesSnapshot = repository.getEnabledMemories()
+
+            val taskId = repository.createTaskWithSteps(
+                task = TaskEntity(
+                    title = trimmed.take(45),
+                    prompt = trimmed,
+                    status = "RUNNING"
+                ),
+                stepDescriptions = listOf("Analyzing goal with JARVIS...")
+            )
+
+            try {
+                when (val result = aiRepository.generateTaskPlan(trimmed, memoriesSnapshot, prefs.selectedModelId)) {
+                    is AiGenerationResult.Success -> {
+                        repository.deleteTask(taskId)
+                        repository.createTaskWithSteps(
+                            task = TaskEntity(
+                                title = result.data.title,
+                                prompt = trimmed,
+                                status = "COMPLETED",
+                                resultSummary = result.data.summary
+                            ),
+                            stepDescriptions = result.data.steps
+                        )
+                    }
+
+                    is AiGenerationResult.Error -> {
+                        _lastError.value = result.message
+                        _lastQuotaExceeded.value = result.isQuotaExceeded
+                        val existing = repository.getTaskWithSteps(taskId)
+                        if (existing != null) {
+                            repository.updateTask(
+                                existing.task.copy(
+                                    status = "FAILED",
+                                    errorMessage = result.message
+                                )
+                            )
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                val existing = repository.getTaskWithSteps(taskId)
+                if (existing != null) {
+                    repository.updateTask(existing.task.copy(status = "CANCELLED"))
+                }
+                throw e
+            } finally {
+                _isThinking.value = false
+            }
+        }
+    }
+
+    fun retryTask(taskWithSteps: TaskWithSteps) {
+        viewModelScope.launch {
+            repository.deleteTask(taskWithSteps.task.id)
+            createAiTask(taskWithSteps.task.prompt)
+        }
+    }
+
+    fun toggleTaskStep(step: com.example.data.local.TaskStepEntity) {
+        viewModelScope.launch {
+            repository.toggleTaskStep(step)
+        }
+    }
+
+    fun deleteTask(taskId: Long) {
+        viewModelScope.launch {
+            repository.deleteTask(taskId)
+        }
+    }
+
+    // Memory Manager
+    fun saveMemory(id: Long = 0, category: String, title: String, content: String) {
+        if (title.isBlank() || content.isBlank()) return
+        viewModelScope.launch {
+            repository.saveMemory(
+                MemoryEntity(
+                    id = id,
+                    category = category,
+                    title = title.trim(),
+                    content = content.trim(),
+                    isEnabled = true
+                )
+            )
+            _statusBanner.value = "Memory saved locally"
+        }
+    }
+
+    fun toggleMemoryEnabled(memory: MemoryEntity) {
+        viewModelScope.launch {
+            repository.updateMemory(memory.copy(isEnabled = !memory.isEnabled))
+        }
+    }
+
+    fun deleteMemory(memoryId: Long) {
+        viewModelScope.launch {
+            repository.deleteMemory(memoryId)
+        }
+    }
+
+    // Web Research
+    fun runWebResearch(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) return
+        _lastResearchQuery.value = trimmed
+        viewModelScope.launch {
+            _isResearching.value = true
+            _isThinking.value = true
+            _researchSources.value = emptyList()
+            _researchReport.value = ""
+            _researchWarnings.value = emptyList()
+            _lastError.value = null
+
+            val outcome = researchRepository.searchFreeSources(trimmed)
+            _researchSources.value = outcome.sources
+            _researchWarnings.value = outcome.warnings
+
+            if (outcome.sources.isNotEmpty()) {
+                val prefs = preferences.first()
+                when (val synth = aiRepository.synthesizeResearch(trimmed, outcome.sources, prefs.selectedModelId)) {
+                    is AiGenerationResult.Success -> {
+                        _researchReport.value = synth.data
+                    }
+                    is AiGenerationResult.Error -> {
+                        _lastError.value = synth.message
+                        _lastQuotaExceeded.value = synth.isQuotaExceeded
+                    }
+                }
+            }
+            _isResearching.value = false
+            _isThinking.value = false
+        }
+    }
+
+    fun saveResearchAsProject() {
+        val report = _researchReport.value
+        val query = _lastResearchQuery.value.ifBlank { "Web Research" }
+        if (report.isBlank()) return
+        viewModelScope.launch {
+            val sourcesMd = _researchSources.value.mapIndexed { idx, s ->
+                "${idx + 1}. [${s.title}](${s.url}) (${s.provider})"
+            }.joinToString("\n")
+            val fullDoc = "# Research Report: $query\n\n$report\n\n## Verified Sources\n$sourcesMd\n"
+            val id = repository.createProjectWithFiles(
+                project = ProjectEntity(
+                    name = "Research: ${query.take(30)}",
+                    language = "Markdown",
+                    summary = "Research report grounded in ${researchSources.value.size} verified free API sources.",
+                    architecturePlan = "RESEARCH_REPORT.md",
+                    dependenciesText = "Wikipedia API, Hacker News Algolia API, GitHub Public API",
+                    runInstructions = "Open RESEARCH_REPORT.md in Files viewer or export ZIP.",
+                    requiresDesktopToRun = false,
+                    readmeMarkdown = fullDoc
+                ),
+                files = listOf(
+                    ProjectFileEntity(
+                        projectId = 0,
+                        path = "RESEARCH_REPORT.md",
+                        content = fullDoc,
+                        description = "Verified research report & citations"
+                    )
+                )
+            )
+            _selectedProjectId.value = id
+            _statusBanner.value = "Research report saved to Projects!"
+        }
+    }
+
+    // Settings
+    fun setSelectedModel(modelId: String) {
+        viewModelScope.launch { repository.setSelectedModel(modelId) }
+    }
+
+    fun setSpeechRate(rate: Float) {
+        viewModelScope.launch { repository.setSpeechRate(rate) }
+    }
+
+    fun setSpeechPitch(pitch: Float) {
+        viewModelScope.launch { repository.setSpeechPitch(pitch) }
+    }
+
+    fun setPreferredVoice(voiceName: String) {
+        viewModelScope.launch { repository.setPreferredVoice(voiceName) }
+    }
+
+    fun setAutoSpeak(enabled: Boolean) {
+        viewModelScope.launch { repository.setAutoSpeak(enabled) }
+    }
+
+    fun dismissBanner() {
+        _statusBanner.value = null
+    }
+
+    fun dismissError() {
+        _lastError.value = null
+        _lastQuotaExceeded.value = false
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        voiceManager.release()
+    }
+}
