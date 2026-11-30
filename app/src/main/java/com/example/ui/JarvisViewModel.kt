@@ -81,6 +81,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         com.example.ai.getAppCheckDebugToken(application)
+        updateChecker.let { AppUpdateChecker.cleanupPendingApks(application) }
         viewModelScope.launch {
             val prefs = repository.preferences.first()
             val effectiveRepo = prefs.updateRepoSlug.ifBlank { BuildConfig.GITHUB_REPO }
@@ -89,6 +90,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 if (state !is AppUpdateState.Error) {
                     _updateState.value = state
                     if (state is AppUpdateState.UpdateAvailable) {
+                        lastCheckedAvailable = state
                         _showUpdateDialog.value = true
                     }
                 }
@@ -223,6 +225,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private var chatJob: Job? = null
     private var devJob: Job? = null
     private var taskJob: Job? = null
+    private var updateDownloadJob: Job? = null
+    private var lastCheckedAvailable: AppUpdateState.UpdateAvailable? = null
 
     fun isNetworkAvailable(): Boolean {
         val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -987,8 +991,76 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             val result = updateChecker.checkForUpdate(normalized ?: rawRepo)
             _updateState.value = result
             if (result is AppUpdateState.UpdateAvailable) {
+                lastCheckedAvailable = result
                 _showUpdateDialog.value = true
             }
+        }
+    }
+
+    fun startInAppUpdate() {
+        val current = _updateState.value
+        val available = (current as? AppUpdateState.UpdateAvailable) ?: lastCheckedAvailable ?: return
+        val release = available.release
+        if (release.apkDownloadUrl.isNullOrBlank()) {
+            _updateState.value = AppUpdateState.Error(
+                message = "No direct APK file was attached to ${release.tagName}. Open the GitHub Release page to download.",
+                checkedRepo = available.checkedRepo,
+                fallbackReleasesUrl = release.htmlUrl.ifBlank { null }
+            )
+            return
+        }
+
+        updateDownloadJob?.cancel()
+        updateDownloadJob = viewModelScope.launch {
+            _updateState.value = AppUpdateState.Downloading(
+                checkedRepo = available.checkedRepo,
+                release = release,
+                bytesDownloaded = 0L,
+                totalBytes = release.apkSizeBytes ?: -1L
+            )
+            val result = updateChecker.downloadUpdateApk(
+                context = getApplication(),
+                release = release
+            ) { downloaded, total ->
+                _updateState.value = AppUpdateState.Downloading(
+                    checkedRepo = available.checkedRepo,
+                    release = release,
+                    bytesDownloaded = downloaded,
+                    totalBytes = total
+                )
+            }
+
+            result.onSuccess { apkFile ->
+                _updateState.value = AppUpdateState.ReadyToInstall(
+                    checkedRepo = available.checkedRepo,
+                    release = release,
+                    apkFilePath = apkFile.absolutePath
+                )
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                _updateState.value = AppUpdateState.Error(
+                    message = err.localizedMessage ?: "Failed to download update APK.",
+                    checkedRepo = available.checkedRepo,
+                    fallbackReleasesUrl = release.htmlUrl.ifBlank { null }
+                )
+            }
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        AppUpdateChecker.cleanupPendingApks(getApplication())
+        _updateState.value = lastCheckedAvailable ?: AppUpdateState.Idle
+    }
+
+    fun cleanupDownloadedUpdate(showBanner: Boolean = false) {
+        val deleted = AppUpdateChecker.cleanupPendingApks(getApplication())
+        if (_updateState.value is AppUpdateState.ReadyToInstall) {
+            _updateState.value = lastCheckedAvailable ?: AppUpdateState.Idle
+        }
+        if (showBanner && deleted > 0) {
+            _statusBanner.value = "Temporary update APK deleted."
         }
     }
 

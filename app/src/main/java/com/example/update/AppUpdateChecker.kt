@@ -1,12 +1,19 @@
 package com.example.update
 
+import android.content.Context
+import android.content.Intent
+import androidx.core.content.FileProvider
 import com.example.BuildConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
 
 data class AppReleaseInfo(
@@ -39,6 +46,22 @@ sealed class AppUpdateState {
         val release: AppReleaseInfo
     ) : AppUpdateState()
 
+    data class Downloading(
+        val checkedRepo: String,
+        val release: AppReleaseInfo,
+        val bytesDownloaded: Long,
+        val totalBytes: Long
+    ) : AppUpdateState() {
+        val progress: Float?
+            get() = if (totalBytes > 0L) (bytesDownloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else null
+    }
+
+    data class ReadyToInstall(
+        val checkedRepo: String,
+        val release: AppReleaseInfo,
+        val apkFilePath: String
+    ) : AppUpdateState()
+
     data class Error(
         val message: String,
         val checkedRepo: String,
@@ -48,8 +71,10 @@ sealed class AppUpdateState {
 
 class AppUpdateChecker(
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
         .build()
 ) {
     suspend fun checkForUpdate(
@@ -154,6 +179,94 @@ class AppUpdateChecker(
         }
     }
 
+    suspend fun downloadUpdateApk(
+        context: Context,
+        release: AppReleaseInfo,
+        onProgress: (bytesDownloaded: Long, totalBytes: Long) -> Unit
+    ): Result<File> = withContext(Dispatchers.IO) {
+        val downloadUrl = release.apkDownloadUrl
+            ?: return@withContext Result.failure(IllegalStateException("No APK asset found in release ${release.tagName}."))
+
+        cleanupPendingApks(context)
+        val updatesDir = getUpdatesDir(context).apply { mkdirs() }
+        val safeTag = release.tagName.replace(Regex("""[^A-Za-z0-9._-]"""), "_").ifBlank { "latest" }
+        val tempFile = File(updatesDir, "jarvis-update-$safeTag.apk.tmp")
+        val finalFile = File(updatesDir, "jarvis-update-$safeTag.apk")
+
+        var completed = false
+        try {
+            val request = Request.Builder()
+                .url(downloadUrl)
+                .header("Accept", "application/octet-stream")
+                .header("User-Agent", "JarvisMobile-Android/${BuildConfig.VERSION_NAME}")
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(
+                        IllegalStateException("APK download failed (HTTP ${response.code}).")
+                    )
+                }
+                val body = response.body
+                    ?: return@withContext Result.failure(IllegalStateException("Empty APK download response."))
+                val totalBytes = body.contentLength().takeIf { it > 0L } ?: (release.apkSizeBytes ?: -1L)
+
+                var downloaded = 0L
+                var lastReported = 0L
+                val buffer = ByteArray(16 * 1024)
+
+                body.byteStream().use { input ->
+                    FileOutputStream(tempFile).use { output ->
+                        while (true) {
+                            ensureActive()
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            if (downloaded == 0L && read >= 2) {
+                                // Every valid Android APK is a ZIP archive starting with 'PK' (0x50 0x4B)
+                                if (buffer[0] != 0x50.toByte() || buffer[1] != 0x4B.toByte()) {
+                                    return@withContext Result.failure(
+                                        IllegalStateException("Downloaded file is not a valid APK package.")
+                                    )
+                                }
+                            }
+                            output.write(buffer, 0, read)
+                            downloaded += read
+                            if (downloaded - lastReported >= 64 * 1024 || (totalBytes > 0L && downloaded >= totalBytes)) {
+                                lastReported = downloaded
+                                onProgress(downloaded, totalBytes)
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+
+                if (downloaded <= 0L || !tempFile.exists()) {
+                    return@withContext Result.failure(IllegalStateException("Downloaded APK file is empty."))
+                }
+                onProgress(downloaded, totalBytes)
+            }
+
+            if (finalFile.exists()) {
+                finalFile.delete()
+            }
+            if (!tempFile.renameTo(finalFile)) {
+                tempFile.copyTo(finalFile, overwrite = true)
+                tempFile.delete()
+            }
+            completed = true
+            Result.success(finalFile)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        } finally {
+            if (!completed) {
+                tempFile.delete()
+                finalFile.delete()
+            }
+        }
+    }
+
     private data class HttpResponseSnapshot(val code: Int, val body: String)
 
     private fun fetchUrl(url: String): HttpResponseSnapshot {
@@ -184,6 +297,32 @@ class AppUpdateChecker(
         private val repoSlugRegex = Regex("""^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$""")
         private val buildTagRegex = Regex("""(?:-build-|build\s*#)(\d+)""", RegexOption.IGNORE_CASE)
         private val semverRegex = Regex("""v?(\d+)(?:\.(\d+))?(?:\.(\d+))?""", RegexOption.IGNORE_CASE)
+
+        fun getUpdatesDir(context: Context): File = File(context.cacheDir, "updates")
+
+        fun cleanupPendingApks(context: Context): Int {
+            val dir = getUpdatesDir(context)
+            if (!dir.exists() || !dir.isDirectory) return 0
+            var deletedCount = 0
+            dir.listFiles()?.forEach { file ->
+                if (file.delete()) {
+                    deletedCount++
+                }
+            }
+            return deletedCount
+        }
+
+        fun buildInstallIntent(context: Context, apkFile: File): Intent {
+            val apkUri = FileProvider.getUriForFile(
+                context,
+                "${BuildConfig.APPLICATION_ID}.fileprovider",
+                apkFile
+            )
+            return Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
 
         fun normalizeRepoSlug(raw: String): String? {
             var cleaned = raw.trim()

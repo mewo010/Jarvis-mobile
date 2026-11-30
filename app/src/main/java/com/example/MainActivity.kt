@@ -55,14 +55,20 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.TextButton
 import com.example.ai.configureAppCheck
 import com.example.export.ZipExporter
@@ -70,7 +76,10 @@ import com.example.ui.JarvisViewModel
 import com.example.ui.components.SandboxedHtmlPreviewDialog
 import com.example.ui.components.SensitivePromptDialog
 import com.example.ui.components.StatusPill
+import com.example.update.AppUpdateChecker
 import com.example.update.AppUpdateState
+import java.io.File
+import java.util.Locale
 import com.example.ui.screens.CoreHubScreen
 import com.example.ui.screens.DeveloperScreen
 import com.example.ui.screens.HomeScreen
@@ -169,6 +178,66 @@ fun JarvisRootApp(
     val showUpdateDialog by viewModel.showUpdateDialog.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
+    var pendingApkToInstall by remember { mutableStateOf<File?>(null) }
+    var autoLaunchedApkPath by remember { mutableStateOf<String?>(null) }
+
+    val installApkLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        pendingApkToInstall = null
+        autoLaunchedApkPath = null
+        viewModel.cleanupDownloadedUpdate(showBanner = true)
+    }
+
+    fun launchApkInstaller(apkFile: File) {
+        if (!apkFile.exists()) {
+            Toast.makeText(context, "Update file missing; please download again.", Toast.LENGTH_SHORT).show()
+            viewModel.cleanupDownloadedUpdate()
+            return
+        }
+        try {
+            viewModel.dismissUpdateDialog()
+            val installIntent = AppUpdateChecker.buildInstallIntent(context, apkFile)
+            installApkLauncher.launch(installIntent)
+        } catch (e: Exception) {
+            Toast.makeText(context, "Unable to launch installer: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    val unknownSourcesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        val file = pendingApkToInstall
+        if (file != null && (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls())) {
+            launchApkInstaller(file)
+        } else if (file != null) {
+            Toast.makeText(context, "Enable 'Allow from this source' to install updates.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun triggerApkInstall(apkFile: File) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+            pendingApkToInstall = apkFile
+            Toast.makeText(context, "Allow installing updates from Jarvis Mobile, then press Back.", Toast.LENGTH_LONG).show()
+            val settingsIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}")
+            )
+            unknownSourcesLauncher.launch(settingsIntent)
+        } else {
+            launchApkInstaller(apkFile)
+        }
+    }
+
+    LaunchedEffect(updateState) {
+        val ready = updateState as? AppUpdateState.ReadyToInstall
+        if (ready != null && autoLaunchedApkPath != ready.apkFilePath) {
+            autoLaunchedApkPath = ready.apkFilePath
+            triggerApkInstall(File(ready.apkFilePath))
+        } else if (updateState !is AppUpdateState.ReadyToInstall) {
+            autoLaunchedApkPath = null
+        }
+    }
 
     LaunchedEffect(statusBanner, exportResult) {
         val banner = statusBanner ?: return@LaunchedEffect
@@ -245,15 +314,25 @@ fun JarvisRootApp(
                         }
                     },
                     actions = {
-                        if (updateState is AppUpdateState.UpdateAvailable) {
-                            StatusPill(
-                                text = "UPDATE",
-                                accentColor = ElectricCyan,
-                                modifier = Modifier
-                                    .padding(end = 12.dp)
-                                    .clickable { viewModel.openUpdateDialog() }
-                                    .testTag("topbar_update_pill")
-                            )
+                        when (updateState) {
+                            is AppUpdateState.UpdateAvailable,
+                            is AppUpdateState.Downloading,
+                            is AppUpdateState.ReadyToInstall -> {
+                                val badgeText = when (updateState) {
+                                    is AppUpdateState.Downloading -> "DL..."
+                                    is AppUpdateState.ReadyToInstall -> "INSTALL"
+                                    else -> "UPDATE"
+                                }
+                                StatusPill(
+                                    text = badgeText,
+                                    accentColor = ElectricCyan,
+                                    modifier = Modifier
+                                        .padding(end = 12.dp)
+                                        .clickable { viewModel.openUpdateDialog() }
+                                        .testTag("topbar_update_pill")
+                                )
+                            }
+                            else -> Unit
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
@@ -450,6 +529,10 @@ fun JarvisRootApp(
                             onUpdateAppCheckDebugToken = { viewModel.updateAppCheckDebugToken(it) },
                             updateState = updateState,
                             onCheckForUpdates = { viewModel.checkForAppUpdates(it) },
+                            onStartInAppUpdate = { viewModel.startInAppUpdate() },
+                            onCancelUpdateDownload = { viewModel.cancelUpdateDownload() },
+                            onInstallDownloadedUpdate = { path -> triggerApkInstall(File(path)) },
+                            onDeleteDownloadedUpdate = { viewModel.cleanupDownloadedUpdate(showBanner = true) },
                             onToggleAutoCheckUpdates = { viewModel.setAutoCheckUpdates(it) },
                             onSelectModel = { viewModel.setSelectedModel(it) },
                             onCreatePwaCloudflareKit = {
@@ -482,57 +565,149 @@ fun JarvisRootApp(
         )
     }
 
-    val availableUpdate = updateState as? AppUpdateState.UpdateAvailable
-    if (showUpdateDialog && availableUpdate != null) {
-        val release = availableUpdate.release
-        val targetUrl = release.apkDownloadUrl ?: release.htmlUrl
-        AlertDialog(
-            onDismissRequest = { viewModel.dismissUpdateDialog() },
-            title = { Text("Update Available: ${release.tagName}") },
-            text = {
-                Column {
-                    Text(
-                        text = "Installed: v${availableUpdate.currentVersion} (#${availableUpdate.currentBuild}) → New: ${release.title}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ElectricCyan
-                    )
-                    if (release.releaseNotes.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = release.releaseNotes.take(400),
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        viewModel.dismissUpdateDialog()
-                        if (targetUrl.isNotBlank()) {
-                            try {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
-                            } catch (_: Exception) {
-                                Toast.makeText(context, "Unable to open browser.", Toast.LENGTH_SHORT).show()
+    if (showUpdateDialog) {
+        when (val state = updateState) {
+            is AppUpdateState.UpdateAvailable -> {
+                val release = state.release
+                AlertDialog(
+                    onDismissRequest = { viewModel.dismissUpdateDialog() },
+                    title = { Text("Update Available: ${release.tagName}") },
+                    text = {
+                        Column {
+                            Text(
+                                text = "Installed: v${state.currentVersion} (#${state.currentBuild}) → New: ${release.title}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ElectricCyan
+                            )
+                            val sizeNote = release.apkSizeBytes?.let {
+                                "APK size: ${String.format(Locale.US, "%.1f", it / (1024.0 * 1024.0))} MB (temp file cleaned after install)"
+                            }
+                            if (sizeNote != null) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = sizeNote,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (release.releaseNotes.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = release.releaseNotes.take(400),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
                             }
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = EmeraldOnline,
-                        contentColor = DeepSpaceBlack
-                    ),
-                    modifier = Modifier.testTag("dialog_update_now_button")
-                ) {
-                    Icon(Icons.Filled.Download, contentDescription = null)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Update Now")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { viewModel.dismissUpdateDialog() }) {
-                    Text("Later")
-                }
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                if (!release.apkDownloadUrl.isNullOrBlank()) {
+                                    viewModel.startInAppUpdate()
+                                } else if (release.htmlUrl.isNotBlank()) {
+                                    viewModel.dismissUpdateDialog()
+                                    try {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.htmlUrl)))
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = EmeraldOnline,
+                                contentColor = DeepSpaceBlack
+                            ),
+                            modifier = Modifier.testTag("dialog_update_now_button")
+                        ) {
+                            Icon(Icons.Filled.Download, contentDescription = null)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Download & Install")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { viewModel.dismissUpdateDialog() }) {
+                            Text("Later")
+                        }
+                    }
+                )
             }
-        )
+
+            is AppUpdateState.Downloading -> {
+                val downloadedMb = String.format(Locale.US, "%.1f", state.bytesDownloaded / (1024.0 * 1024.0))
+                val totalLabel = if (state.totalBytes > 0L) {
+                    " / ${String.format(Locale.US, "%.1f", state.totalBytes / (1024.0 * 1024.0))} MB"
+                } else {
+                    " MB"
+                }
+                AlertDialog(
+                    onDismissRequest = { viewModel.dismissUpdateDialog() },
+                    title = { Text("Downloading ${state.release.tagName}") },
+                    text = {
+                        Column {
+                            Text(
+                                text = "Downloading temporary APK inside app ($downloadedMb$totalLabel)...",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            val progress = state.progress
+                            if (progress != null) {
+                                LinearProgressIndicator(
+                                    progress = { progress },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            } else {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { viewModel.dismissUpdateDialog() }) {
+                            Text("Background")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = {
+                            viewModel.cancelUpdateDownload()
+                            viewModel.dismissUpdateDialog()
+                        }) {
+                            Text("Cancel")
+                        }
+                    }
+                )
+            }
+
+            is AppUpdateState.ReadyToInstall -> {
+                AlertDialog(
+                    onDismissRequest = { viewModel.dismissUpdateDialog() },
+                    title = { Text("Ready to Install ${state.release.tagName}") },
+                    text = {
+                        Text(
+                            "Temporary APK is ready. Install the update now; the temp APK file will be deleted automatically once finished.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = { triggerApkInstall(File(state.apkFilePath)) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = EmeraldOnline,
+                                contentColor = DeepSpaceBlack
+                            )
+                        ) {
+                            Text("Install Now")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = {
+                            viewModel.cleanupDownloadedUpdate(showBanner = true)
+                            viewModel.dismissUpdateDialog()
+                        }) {
+                            Text("Delete Temp")
+                        }
+                    }
+                )
+            }
+
+            else -> Unit
+        }
     }
 }

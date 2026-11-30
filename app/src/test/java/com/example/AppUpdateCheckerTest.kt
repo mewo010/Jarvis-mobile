@@ -73,4 +73,22 @@ class AppUpdateCheckerTest {
             release.apkDownloadUrl
         )
     }
+
+    @Test
+    fun `buildInstallIntent uses fileprovider uri and cleanupPendingApks removes temp files`() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val updatesDir = AppUpdateChecker.getUpdatesDir(context).apply { mkdirs() }
+        val tempPart = java.io.File(updatesDir, "jarvis-update-v1.0.apk.tmp").apply { writeText("partial") }
+        val tempApk = java.io.File(updatesDir, "jarvis-update-v1.0.apk").apply { writeText("PKdummy") }
+
+        val intent = AppUpdateChecker.buildInstallIntent(context, tempApk)
+        assertEquals(android.content.Intent.ACTION_VIEW, intent.action)
+        assertEquals("application/vnd.android.package-archive", intent.type)
+        assertTrue(intent.data.toString().contains("com.aistudio.jarvismobile.jrv4xk.fileprovider"))
+
+        val deletedCount = AppUpdateChecker.cleanupPendingApks(context)
+        assertEquals(2, deletedCount)
+        assertFalse(tempPart.exists())
+        assertFalse(tempApk.exists())
+    }
 }

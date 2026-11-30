@@ -121,7 +121,7 @@
 - **Persistence:** Room SQLite + KSP, Jetpack DataStore Preferences
 - **Networking:** OkHttp, Retrofit, Moshi
 - **Concurrency:** Kotlin Coroutines & StateFlow (`collectAsStateWithLifecycle`)
-- **Permissions:** `INTERNET` (normal) and `RECORD_AUDIO` (runtime-requested on microphone use); uses `Intent.ACTION_VIEW` for release downloads and `FileProvider` for exports (no broad storage permissions)
+- **Permissions:** `INTERNET` (normal), `RECORD_AUDIO` (runtime-requested on microphone use), and `REQUEST_INSTALL_PACKAGES` (allows in-app update APK installation via Android Package Installer & `FileProvider`; no broad storage permissions)
 
 ---
 
@@ -154,7 +154,8 @@ When running a sideloaded debug APK on your phone:
 ### 4. In-App Updates
 - Builds produced by `.github/workflows/build-apk.yml` automatically know their `GITHUB_REPO` and `BUILD_NUMBER`.
 - On launch (or manually via **Core → System → Check for Updates**), Jarvis checks `https://api.github.com/repos/<owner>/<repo>/releases/latest` (with a fallback to `/releases?per_page=5`).
-- If a newer build or version exists, tap **Update Now** / **Update APK** to download and install the new `jarvis-mobile-debug.apk` over your existing installation.
+- When you tap **Download & Install**, Jarvis streams the release APK into a temporary file inside app cache (`cacheDir/updates/jarvis-update-<tag>.apk.tmp`), validates the APK zip header, renames it to `.apk`, prompts **Allow from this source** if needed on Android 8+, and launches Android's Package Installer via `FileProvider`.
+- Once installation finishes (on next launch) or if the installer/download is cancelled, Jarvis automatically deletes all temporary APK files from `cacheDir/updates/`.
 - If your GitHub repository is private, tap **Open GitHub Releases in Browser** to download while signed in to GitHub in Chrome.
 
 ---

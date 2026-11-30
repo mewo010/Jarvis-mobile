@@ -137,6 +137,10 @@ fun CoreHubScreen(
     onUpdateAppCheckDebugToken: (String) -> Unit = {},
     updateState: AppUpdateState = AppUpdateState.Idle,
     onCheckForUpdates: (String?) -> Unit = {},
+    onStartInAppUpdate: () -> Unit = {},
+    onCancelUpdateDownload: () -> Unit = {},
+    onInstallDownloadedUpdate: (String) -> Unit = {},
+    onDeleteDownloadedUpdate: () -> Unit = {},
     onToggleAutoCheckUpdates: (Boolean) -> Unit = {},
     onSelectModel: (String) -> Unit,
     onCreatePwaCloudflareKit: () -> Unit,
@@ -208,6 +212,10 @@ fun CoreHubScreen(
                 ttsReady = ttsReady,
                 onUpdateAppCheckDebugToken = onUpdateAppCheckDebugToken,
                 onCheckForUpdates = onCheckForUpdates,
+                onStartInAppUpdate = onStartInAppUpdate,
+                onCancelUpdateDownload = onCancelUpdateDownload,
+                onInstallDownloadedUpdate = onInstallDownloadedUpdate,
+                onDeleteDownloadedUpdate = onDeleteDownloadedUpdate,
                 onToggleAutoCheckUpdates = onToggleAutoCheckUpdates,
                 onSelectModel = onSelectModel,
                 onCreatePwaCloudflareKit = onCreatePwaCloudflareKit,
@@ -735,6 +743,10 @@ private fun SystemDashboardTab(
     ttsReady: Boolean,
     onUpdateAppCheckDebugToken: (String) -> Unit,
     onCheckForUpdates: (String?) -> Unit,
+    onStartInAppUpdate: () -> Unit,
+    onCancelUpdateDownload: () -> Unit,
+    onInstallDownloadedUpdate: (String) -> Unit,
+    onDeleteDownloadedUpdate: () -> Unit,
     onToggleAutoCheckUpdates: (Boolean) -> Unit,
     onSelectModel: (String) -> Unit,
     onCreatePwaCloudflareKit: () -> Unit,
@@ -883,16 +895,9 @@ private fun SystemDashboardTab(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    val downloadUrl = release.apkDownloadUrl ?: release.htmlUrl
-                                    if (downloadUrl.isNotBlank()) {
+                                    if (!release.apkDownloadUrl.isNullOrBlank()) {
                                         Button(
-                                            onClick = {
-                                                try {
-                                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)))
-                                                } catch (_: Exception) {
-                                                    Toast.makeText(context, "Unable to open browser.", Toast.LENGTH_SHORT).show()
-                                                }
-                                            },
+                                            onClick = onStartInAppUpdate,
                                             colors = ButtonDefaults.buttonColors(
                                                 containerColor = EmeraldOnline,
                                                 contentColor = DeepSpaceBlack
@@ -903,7 +908,7 @@ private fun SystemDashboardTab(
                                         ) {
                                             Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Update APK")
+                                            Text("Download & Install")
                                         }
                                     }
                                     if (release.htmlUrl.isNotBlank()) {
@@ -920,6 +925,89 @@ private fun SystemDashboardTab(
                                             Spacer(modifier = Modifier.width(4.dp))
                                             Text("Release Notes")
                                         }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    is AppUpdateState.Downloading -> {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        val progress = updateState.progress
+                        val downloadedMb = String.format(java.util.Locale.US, "%.1f", updateState.bytesDownloaded / (1024.0 * 1024.0))
+                        val totalLabel = if (updateState.totalBytes > 0L) {
+                            " / ${String.format(java.util.Locale.US, "%.1f", updateState.totalBytes / (1024.0 * 1024.0))} MB"
+                        } else {
+                            " MB"
+                        }
+                        Text(
+                            text = "Downloading temp APK (${updateState.release.tagName}): $downloadedMb$totalLabel",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ElectricCyan
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        if (progress != null) {
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = onCancelUpdateDownload,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Filled.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Cancel Download")
+                        }
+                    }
+
+                    is AppUpdateState.ReadyToInstall -> {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = ElevatedNavy,
+                            border = BorderStroke(1.dp, EmeraldOnline.copy(alpha = 0.6f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                StatusPill(
+                                    text = "TEMP APK READY (${updateState.release.tagName})",
+                                    accentColor = EmeraldOnline
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "Temporary APK downloaded. Android's installer will install the update, and the temp APK will be deleted automatically.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Button(
+                                        onClick = { onInstallDownloadedUpdate(updateState.apkFilePath) },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = EmeraldOnline,
+                                            contentColor = DeepSpaceBlack
+                                        ),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Filled.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Install Now")
+                                    }
+                                    OutlinedButton(
+                                        onClick = onDeleteDownloadedUpdate,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Delete Temp")
                                     }
                                 }
                             }
