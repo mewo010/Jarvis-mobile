@@ -205,3 +205,31 @@ fun applyCustomDebugToken(context: Context, rawToken: String): Result<String> {
         Result.failure(e)
     }
 }
+
+suspend fun fetchAppCheckToken(forceRefresh: Boolean = false): Result<String> {
+    return try {
+        val tokenResult = kotlinx.coroutines.withTimeout(10_000L) {
+            kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+                FirebaseAppCheck.getInstance()
+                    .getAppCheckToken(forceRefresh)
+                    .addOnSuccessListener { result ->
+                        if (cont.isActive) {
+                            cont.resume(result.token) {}
+                        }
+                    }
+                    .addOnFailureListener { exc ->
+                        if (cont.isActive) {
+                            cont.resumeWith(Result.failure(exc))
+                        }
+                    }
+            }
+        }
+        Result.success(tokenResult)
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e(TAG, "App Check token fetch failed (forceRefresh=$forceRefresh)", e)
+        Result.failure(e)
+    }
+}
+

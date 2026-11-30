@@ -41,6 +41,38 @@ class AiRepository(context: Context) {
         }
     }
 
+    private suspend fun ensureAppCheckReady(forceRefresh: Boolean = false) {
+        ensureFirebaseReady()
+        val tokenResult = fetchAppCheckToken(forceRefresh = forceRefresh)
+        tokenResult.getOrElse { err ->
+            throw IllegalStateException(
+                "App Check verification failed: ${err.localizedMessage ?: err.javaClass.simpleName}",
+                err
+            )
+        }
+    }
+
+    private fun buildNormalizedChatHistory(history: List<ChatMessageEntity>): List<com.google.firebase.ai.type.Content> {
+        val valid = history.filter {
+            !it.isError && (it.role == "user" || it.role == "model") && it.content.isNotBlank()
+        }
+        val pairs = mutableListOf<com.google.firebase.ai.type.Content>()
+        var pendingUser: ChatMessageEntity? = null
+        for (msg in valid) {
+            if (msg.role == "user") {
+                pendingUser = msg
+            } else if (msg.role == "model") {
+                val userMsg = pendingUser
+                if (userMsg != null) {
+                    pairs.add(content("user") { text(userMsg.content) })
+                    pairs.add(content("model") { text(msg.content) })
+                    pendingUser = null
+                }
+            }
+        }
+        return pairs.takeLast(10)
+    }
+
     private fun getSafeFreeModelId(requestedId: String): String {
         return when (requestedId) {
             "gemini-3.5-flash-lite" -> "gemini-3.5-flash-lite"
@@ -98,27 +130,31 @@ class AiRepository(context: Context) {
         history: List<ChatMessageEntity>,
         userPrompt: String,
         memories: List<MemoryEntity>,
-        modelId: String
+        modelId: String,
+        forceRefreshAppCheck: Boolean = false
     ): Flow<String> = flow {
+        ensureAppCheckReady(forceRefresh = forceRefreshAppCheck)
         val systemText = buildJarvisSystemContext(memories)
         val model = createGenerativeModel(
             modelId = modelId,
             systemInstruction = content { text(systemText) }
         )
 
-        val recentHistory = history
-            .filter { !it.isError && (it.role == "user" || it.role == "model") && it.content.isNotBlank() }
-            .takeLast(12)
-            .map { msg ->
-                content(msg.role) { text(msg.content) }
-            }
-
+        val recentHistory = buildNormalizedChatHistory(history)
         val chat = model.startChat(history = recentHistory)
-        withTimeout(60_000L) {
+        var emittedAny = false
+        withTimeout(30_000L) {
             chat.sendMessageStream(userPrompt).collect { chunk ->
                 val text = chunk.text.orEmpty()
                 if (text.isNotEmpty()) {
+                    emittedAny = true
                     emit(text)
+                }
+            }
+            if (!emittedAny) {
+                val fallback = chat.sendMessage(userPrompt).text.orEmpty()
+                if (fallback.isNotEmpty()) {
+                    emit(fallback)
                 }
             }
         }
@@ -131,6 +167,7 @@ class AiRepository(context: Context) {
         modelId: String
     ): AiGenerationResult<GeneratedProjectSpec> {
         return try {
+            ensureAppCheckReady()
             val fileSchema = Schema.obj(
                 properties = mapOf(
                     "path" to Schema.string(description = "Relative file path e.g. src/main.py or index.html"),
@@ -234,6 +271,7 @@ class AiRepository(context: Context) {
         modelId: String
     ): AiGenerationResult<GeneratedTaskPlan> {
         return try {
+            ensureAppCheckReady()
             val taskSchema = Schema.obj(
                 properties = mapOf(
                     "title" to Schema.string(description = "Short actionable task title"),
@@ -285,6 +323,7 @@ class AiRepository(context: Context) {
             return AiGenerationResult.Error("No verified web sources were fetched. Cannot synthesize without real sources.")
         }
         return try {
+            ensureAppCheckReady()
             val model = getChatModel(modelId)
             val formattedSources = sources.mapIndexed { idx, s ->
                 "[${idx + 1}] (${s.provider}) ${s.title}\nURL: ${s.url}\nSnippet: ${s.snippet}"
@@ -319,6 +358,11 @@ class AiRepository(context: Context) {
     }
 
     fun classifyException(e: Throwable): AiGenerationResult.Error {
+        if (e is TimeoutCancellationException) {
+            return AiGenerationResult.Error(
+                message = "JARVIS response timed out. Check your internet connection or switch to Gemini 3.5 Flash-Lite in Core → System, then tap Retry."
+            )
+        }
         val msg = e.localizedMessage ?: e.javaClass.simpleName
         val lower = msg.lowercase()
         val isQuota = lower.contains("quota") ||
@@ -329,12 +373,14 @@ class AiRepository(context: Context) {
             lower.contains("token is invalid") ||
             lower.contains("attestation") ||
             lower.contains("403")
+        val isTimeout = lower.contains("timed out") || lower.contains("timeout")
         val isConfig = lower.contains("not configured") ||
             lower.contains("firebaseapp") ||
             lower.contains("google-services")
         val userFriendly = when {
             isQuota -> "Gemini free-tier quota limit reached. Your conversation and work are preserved—please retry shortly. Paid models remain disabled ($0 budget)."
             isAppCheck -> "Firebase App Check token is invalid ($msg). On a debug APK installed on your phone, tap Copy Token below (or open Core → System) and add it in Firebase Console → App Check → Apps → Manage debug tokens."
+            isTimeout -> "JARVIS response timed out ($msg). Check your connection or try Gemini 3.5 Flash-Lite in Core → System."
             isConfig -> msg
             else -> "AI connection error: $msg"
         }

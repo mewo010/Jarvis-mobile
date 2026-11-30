@@ -31,6 +31,7 @@ import com.example.voice.JarvisVoiceManager
 import com.example.voice.VoiceOption
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -202,7 +203,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
-    fun sendChatMessage(rawPrompt: String, speakReply: Boolean = false, bypassSensitiveCheck: Boolean = false) {
+    fun sendChatMessage(
+        rawPrompt: String,
+        speakReply: Boolean = false,
+        bypassSensitiveCheck: Boolean = false,
+        forceRefreshAppCheck: Boolean = false
+    ) {
         val trimmed = rawPrompt.trim()
         if (trimmed.isBlank()) return
 
@@ -230,19 +236,23 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             val historySnapshot = repository.getChatSnapshot()
             val enabledMemories = repository.getEnabledMemories()
 
+            val userTs = System.currentTimeMillis()
             repository.insertChatMessage(
                 ChatMessageEntity(
                     role = "user",
                     content = trimmed,
-                    modelUsed = prefs.selectedModelId
+                    modelUsed = prefs.selectedModelId,
+                    timestamp = userTs
                 )
             )
 
+            val modelTs = userTs + 1L
             val modelMsgId = repository.insertChatMessage(
                 ChatMessageEntity(
                     role = "model",
                     content = "",
-                    modelUsed = prefs.selectedModelId
+                    modelUsed = prefs.selectedModelId,
+                    timestamp = modelTs
                 )
             )
 
@@ -252,7 +262,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     history = historySnapshot,
                     userPrompt = trimmed,
                     memories = enabledMemories,
-                    modelId = prefs.selectedModelId
+                    modelId = prefs.selectedModelId,
+                    forceRefreshAppCheck = forceRefreshAppCheck
                 ).collect { chunk ->
                     buffer.append(chunk)
                     repository.updateChatMessage(
@@ -260,7 +271,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                             id = modelMsgId,
                             role = "model",
                             content = buffer.toString(),
-                            modelUsed = prefs.selectedModelId
+                            modelUsed = prefs.selectedModelId,
+                            timestamp = modelTs
                         )
                     )
                 }
@@ -273,7 +285,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         id = modelMsgId,
                         role = "model",
                         content = finalReply,
-                        modelUsed = prefs.selectedModelId
+                        modelUsed = prefs.selectedModelId,
+                        timestamp = modelTs
                     )
                 )
                 if (speakReply && prefs.autoSpeakInVoiceMode) {
@@ -284,6 +297,25 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         preferredVoiceName = prefs.preferredVoiceName
                     )
                 }
+            } catch (e: TimeoutCancellationException) {
+                val err = aiRepository.classifyException(e)
+                _lastError.value = err.message
+                _lastQuotaExceeded.value = err.isQuotaExceeded
+                val preserved = if (buffer.isNotBlank()) {
+                    "${buffer}\n\n[Timed out: ${err.message}]"
+                } else {
+                    err.message
+                }
+                repository.updateChatMessage(
+                    ChatMessageEntity(
+                        id = modelMsgId,
+                        role = "model",
+                        content = preserved,
+                        modelUsed = prefs.selectedModelId,
+                        isError = true,
+                        timestamp = modelTs
+                    )
+                )
             } catch (e: CancellationException) {
                 if (buffer.isBlank()) {
                     repository.updateChatMessage(
@@ -292,7 +324,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                             role = "model",
                             content = "[Cancelled by user]",
                             modelUsed = prefs.selectedModelId,
-                            isError = true
+                            isError = true,
+                            timestamp = modelTs
                         )
                     )
                 }
@@ -312,7 +345,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         role = "model",
                         content = preserved,
                         modelUsed = prefs.selectedModelId,
-                        isError = true
+                        isError = true,
+                        timestamp = modelTs
                     )
                 )
             } finally {
@@ -334,7 +368,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun retryLastChat() {
         val prompt = _lastPromptForRetry.value ?: return
-        sendChatMessage(prompt, speakReply = false, bypassSensitiveCheck = true)
+        val wasAppCheck = _lastError.value?.contains("App Check", ignoreCase = true) == true
+        sendChatMessage(
+            rawPrompt = prompt,
+            speakReply = false,
+            bypassSensitiveCheck = true,
+            forceRefreshAppCheck = wasAppCheck
+        )
     }
 
     fun stopActiveAiOperation() {
