@@ -87,8 +87,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Configure Firebase App Check with launch intent BEFORE Compose UI or ViewModels
-        configureAppCheck(this, intent)
+        // Initialize FirebaseApp (once, via applicationContext) and App Check BEFORE Compose UI or ViewModels
+        configureAppCheck(applicationContext, intent)
 
         enableEdgeToEdge()
         setContent {
@@ -144,6 +144,7 @@ fun JarvisRootApp(
     val researchReport by viewModel.researchReport.collectAsStateWithLifecycle()
     val researchWarnings by viewModel.researchWarnings.collectAsStateWithLifecycle()
     val storageStats by viewModel.storageStats.collectAsStateWithLifecycle()
+    val firebaseInitState by viewModel.firebaseInitState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -390,6 +391,7 @@ fun JarvisRootApp(
                             researchWarnings = researchWarnings,
                             preferences = preferences,
                             storageStats = storageStats,
+                            firebaseInitState = firebaseInitState,
                             isOnline = viewModel.isNetworkAvailable(),
                             isRecognitionAvailable = isRecognitionAvailable,
                             ttsReady = ttsReady,

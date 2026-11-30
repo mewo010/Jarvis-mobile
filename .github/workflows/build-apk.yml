@@ -64,6 +64,14 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
+      - name: Check Firebase google-services.json
+        run: |
+          if [ -f app/google-services.json ]; then
+            echo "Found app/google-services.json"
+          else
+            echo "::warning::app/google-services.json is missing! Firebase AI Logic will report a configuration error at runtime until app/google-services.json is added."
+          fi
+
       - name: Run Unit Tests
         run: gradle :app:testDebugUnitTest --no-daemon
 

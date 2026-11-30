@@ -65,9 +65,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         chatDao = db.chatDao(),
         settingsDataStore = settingsDataStore
     )
-    private val aiRepository = AiRepository()
+    private val aiRepository = AiRepository(application.applicationContext)
     private val researchRepository = WebResearchRepository()
     val voiceManager = JarvisVoiceManager(application)
+    val firebaseInitState: StateFlow<com.example.ai.FirebaseInitState> = com.example.ai.FirebaseBootstrap.state
 
     val chatMessages: StateFlow<List<ChatMessageEntity>> = repository.chatMessages
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())

@@ -1,5 +1,6 @@
 package com.example.ai
 
+import android.content.Context
 import android.util.Log
 import com.example.data.local.ChatMessageEntity
 import com.example.data.local.MemoryEntity
@@ -7,6 +8,7 @@ import com.example.research.ResearchSource
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.GenerativeBackend
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
@@ -27,15 +29,16 @@ sealed interface AiGenerationResult<out T> {
     ) : AiGenerationResult<Nothing>
 }
 
-class AiRepository {
+class AiRepository(context: Context) {
+    private val appContext: Context = context.applicationContext ?: context
     private val chatModels = mutableMapOf<String, GenerativeModel>()
 
-    private val flashChatModel: GenerativeModel by lazy {
-        buildChatModel("gemini-3.8-flash")
-    }
-
-    private val flashLiteChatModel: GenerativeModel by lazy {
-        buildChatModel("gemini-3.5-flash-lite")
+    private fun ensureFirebaseReady(): FirebaseInitState.Ready {
+        when (val state = FirebaseBootstrap.ensureInitialized(appContext)) {
+            is FirebaseInitState.Ready -> return state
+            is FirebaseInitState.ConfigurationError -> throw IllegalStateException(state.message)
+            FirebaseInitState.Uninitialized -> throw IllegalStateException("Firebase initialization did not complete.")
+        }
     }
 
     private fun getSafeFreeModelId(requestedId: String): String {
@@ -45,22 +48,31 @@ class AiRepository {
         }
     }
 
-    private fun buildChatModel(modelId: String): GenerativeModel {
-        return Firebase.ai.generativeModel(
-            modelName = getSafeFreeModelId(modelId),
-            generationConfig = generationConfig {
-                temperature = 0.7f
-            }
+    private fun createGenerativeModel(
+        modelId: String,
+        generationConfig: com.google.firebase.ai.type.GenerationConfig? = null,
+        systemInstruction: com.google.firebase.ai.type.Content? = null
+    ): GenerativeModel {
+        ensureFirebaseReady()
+        val safeId = getSafeFreeModelId(modelId)
+        val aiClient = Firebase.ai(backend = GenerativeBackend.googleAI())
+        return aiClient.generativeModel(
+            modelName = safeId,
+            generationConfig = generationConfig,
+            systemInstruction = systemInstruction
         )
     }
 
     private fun getChatModel(modelId: String): GenerativeModel {
+        ensureFirebaseReady()
         val safeId = getSafeFreeModelId(modelId)
         return chatModels.getOrPut(safeId) {
-            when (safeId) {
-                "gemini-3.5-flash-lite" -> flashLiteChatModel
-                else -> flashChatModel
-            }
+            createGenerativeModel(
+                modelId = safeId,
+                generationConfig = generationConfig {
+                    temperature = 0.7f
+                }
+            )
         }
     }
 
@@ -88,10 +100,9 @@ class AiRepository {
         memories: List<MemoryEntity>,
         modelId: String
     ): Flow<String> = flow {
-        val safeId = getSafeFreeModelId(modelId)
         val systemText = buildJarvisSystemContext(memories)
-        val model = Firebase.ai.generativeModel(
-            modelName = safeId,
+        val model = createGenerativeModel(
+            modelId = modelId,
             systemInstruction = content { text(systemText) }
         )
 
@@ -152,9 +163,8 @@ class AiRepository {
                 responseSchema = projectSchema
             }
 
-            val safeId = getSafeFreeModelId(modelId)
-            val model = Firebase.ai.generativeModel(
-                modelName = safeId,
+            val model = createGenerativeModel(
+                modelId = modelId,
                 generationConfig = config,
                 systemInstruction = content {
                     text(
@@ -234,8 +244,8 @@ class AiRepository {
                     "summary" to Schema.string(description = "Actionable summary and phone-friendly guidance")
                 )
             )
-            val model = Firebase.ai.generativeModel(
-                modelName = getSafeFreeModelId(modelId),
+            val model = createGenerativeModel(
+                modelId = modelId,
                 generationConfig = generationConfig {
                     responseMimeType = "application/json"
                     responseSchema = taskSchema
@@ -315,10 +325,15 @@ class AiRepository {
             lower.contains("429") ||
             lower.contains("resource_exhausted") ||
             lower.contains("rate limit")
-        val userFriendly = if (isQuota) {
-            "Gemini free-tier quota limit reached. Your conversation and work are preserved—please retry shortly. Paid models remain disabled ($0 budget)."
-        } else {
-            "AI connection error: $msg"
+        val isConfig = lower.contains("not configured") ||
+            lower.contains("firebaseapp") ||
+            lower.contains("google-services") ||
+            lower.contains("app check") ||
+            lower.contains("403")
+        val userFriendly = when {
+            isQuota -> "Gemini free-tier quota limit reached. Your conversation and work are preserved—please retry shortly. Paid models remain disabled ($0 budget)."
+            isConfig -> msg
+            else -> "AI connection error: $msg"
         }
         return AiGenerationResult.Error(message = userFriendly, isQuotaExceeded = isQuota)
     }

@@ -100,6 +100,7 @@ fun CoreHubScreen(
     researchWarnings: List<String>,
     preferences: JarvisPreferences,
     storageStats: StorageStats,
+    firebaseInitState: com.example.ai.FirebaseInitState,
     isOnline: Boolean,
     isRecognitionAvailable: Boolean,
     ttsReady: Boolean,
@@ -182,6 +183,7 @@ fun CoreHubScreen(
             HubSubTab.SYSTEM -> SystemDashboardTab(
                 preferences = preferences,
                 storageStats = storageStats,
+                firebaseInitState = firebaseInitState,
                 isOnline = isOnline,
                 isRecognitionAvailable = isRecognitionAvailable,
                 ttsReady = ttsReady,
@@ -703,6 +705,7 @@ private fun ResearchTab(
 private fun SystemDashboardTab(
     preferences: JarvisPreferences,
     storageStats: StorageStats,
+    firebaseInitState: com.example.ai.FirebaseInitState,
     isOnline: Boolean,
     isRecognitionAvailable: Boolean,
     ttsReady: Boolean,
@@ -775,14 +778,37 @@ private fun SystemDashboardTab(
             }
         }
 
+        if (firebaseInitState is com.example.ai.FirebaseInitState.ConfigurationError) {
+            item {
+                GlassHudCard(borderColor = CrimsonAlert) {
+                    Text(
+                        text = "FIREBASE CONFIGURATION NOTICE",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = CrimsonAlert
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = firebaseInitState.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
+
         item {
             GlassHudCard {
                 Text("CONNECTED SERVICES & LIMITATIONS", style = MaterialTheme.typography.labelMedium, color = ElectricCyan)
                 Spacer(modifier = Modifier.height(8.dp))
+                val fbReady = firebaseInitState is com.example.ai.FirebaseInitState.Ready
                 ServiceStatusRow(
                     name = "Gemini Free Tier (Firebase AI Logic + App Check)",
-                    status = if (isOnline) "Online · Free Quota" else "Offline (Requires Internet)",
-                    ok = isOnline
+                    status = when {
+                        !fbReady -> "Configuration Missing (Check google-services.json)"
+                        isOnline -> "Online · Ready (${(firebaseInitState as com.example.ai.FirebaseInitState.Ready).projectId})"
+                        else -> "Offline (Requires Internet)"
+                    },
+                    ok = fbReady && isOnline
                 )
                 ServiceStatusRow(
                     name = "Android SpeechRecognizer (Voice Input)",
