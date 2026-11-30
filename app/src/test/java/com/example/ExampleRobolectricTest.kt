@@ -1,15 +1,21 @@
 package com.example
 
 import android.content.Context
+import android.content.Intent
 import androidx.test.core.app.ApplicationProvider
 import com.example.ai.AiGenerationResult
 import com.example.ai.AiRepository
+import com.example.ai.AppCheckState
 import com.example.ai.FirebaseBootstrap
 import com.example.ai.FirebaseInitState
+import com.example.ai.applyCustomDebugToken
 import com.example.ai.configureAppCheck
+import com.example.ai.getAppCheckDebugToken
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -24,6 +30,7 @@ class ExampleRobolectricTest {
     @Before
     fun setUp() {
         FirebaseBootstrap.resetForTesting()
+        AppCheckState.resetForTesting()
     }
 
     @Test
@@ -43,6 +50,27 @@ class ExampleRobolectricTest {
 
         val appCheckState = configureAppCheck(context, null)
         assertTrue(appCheckState is FirebaseInitState.Ready || appCheckState is FirebaseInitState.ConfigurationError)
+    }
+
+    @Test
+    fun `app check persists intent debug token and generates fallback when omitted`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val state = configureAppCheck(context, null)
+        if (state is FirebaseInitState.Ready) {
+            val generated = getAppCheckDebugToken(context)
+            assertNotNull(generated)
+            assertFalse(generated.isNullOrBlank())
+
+            val customUuid = "11111111-2222-3333-4444-555555555555"
+            val intent = Intent().putExtra("FIREBASE_APPCHECK_DEBUG_TOKEN", customUuid)
+            configureAppCheck(context, intent)
+            assertEquals(customUuid, getAppCheckDebugToken(context))
+
+            val updatedUuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+            val result = applyCustomDebugToken(context, updatedUuid)
+            assertTrue(result.isSuccess)
+            assertEquals(updatedUuid, getAppCheckDebugToken(context))
+        }
     }
 
     @Test

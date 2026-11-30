@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -88,7 +89,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         // Initialize FirebaseApp (once, via applicationContext) and App Check BEFORE Compose UI or ViewModels
-        configureAppCheck(applicationContext, intent)
+        configureAppCheck(this, intent)
 
         enableEdgeToEdge()
         setContent {
@@ -96,6 +97,12 @@ class MainActivity : ComponentActivity() {
                 JarvisRootApp()
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        configureAppCheck(this, intent)
     }
 }
 
@@ -145,6 +152,7 @@ fun JarvisRootApp(
     val researchWarnings by viewModel.researchWarnings.collectAsStateWithLifecycle()
     val storageStats by viewModel.storageStats.collectAsStateWithLifecycle()
     val firebaseInitState by viewModel.firebaseInitState.collectAsStateWithLifecycle()
+    val appCheckDebugToken by viewModel.appCheckDebugToken.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -408,6 +416,8 @@ fun JarvisRootApp(
                             onDeleteMemory = { viewModel.deleteMemory(it) },
                             onRunResearch = { viewModel.runWebResearch(it) },
                             onSaveResearchToProject = { viewModel.saveResearchAsProject() },
+                            appCheckDebugToken = appCheckDebugToken,
+                            onUpdateAppCheckDebugToken = { viewModel.updateAppCheckDebugToken(it) },
                             onSelectModel = { viewModel.setSelectedModel(it) },
                             onCreatePwaCloudflareKit = {
                                 viewModel.createPwaCloudflareKitProject()

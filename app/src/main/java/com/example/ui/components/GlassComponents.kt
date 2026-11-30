@@ -1,10 +1,15 @@
 package com.example.ui.components
 
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,6 +18,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Warning
@@ -26,13 +33,22 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
+import com.example.ai.FirebaseBootstrap
+import com.example.ai.FirebaseInitState
+import com.example.ai.getAppCheckDebugToken
 import com.example.ui.SensitivePromptWarning
 import com.example.ui.theme.AmberWorking
 import com.example.ui.theme.CrimsonAlert
@@ -125,6 +141,7 @@ fun StatusPill(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ErrorRetryBanner(
     message: String,
@@ -133,7 +150,19 @@ fun ErrorRetryBanner(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val accent = if (isQuotaExceeded) AmberWorking else CrimsonAlert
+    val isAppCheckError = !isQuotaExceeded &&
+        (message.contains("App Check", ignoreCase = true) ||
+            message.contains("token is invalid", ignoreCase = true))
+    val debugToken = remember(isAppCheckError) {
+        if (isAppCheckError && BuildConfig.DEBUG) getAppCheckDebugToken(context) else null
+    }
+    val projectId = remember(isAppCheckError) {
+        (FirebaseBootstrap.state.value as? FirebaseInitState.Ready)?.projectId
+    }
+
     GlassHudCard(
         modifier = modifier,
         borderColor = accent
@@ -147,7 +176,11 @@ fun ErrorRetryBanner(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = if (isQuotaExceeded) "Free-Tier Quota Reached ($0 Mode)" else "Operation Notice",
+                text = when {
+                    isQuotaExceeded -> "Free-Tier Quota Reached ($0 Mode)"
+                    isAppCheckError -> "App Check Verification Required"
+                    else -> "Operation Notice"
+                },
                 style = MaterialTheme.typography.titleSmall,
                 color = accent
             )
@@ -158,17 +191,62 @@ fun ErrorRetryBanner(
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.padding(top = 6.dp)
         )
-        Row(
+        if (!debugToken.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = ElevatedNavy,
+                border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+            ) {
+                Text(
+                    text = "Device Debug Token:\n$debugToken",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                    color = ElectricCyan,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+        }
+        FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 8.dp),
-            horizontalArrangement = Arrangement.End
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            if (!debugToken.isNullOrBlank()) {
+                OutlinedButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(debugToken))
+                        Toast.makeText(context, "Debug token copied", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.testTag("copy_appcheck_token_banner")
+                ) {
+                    Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Copy Token")
+                }
+                if (!projectId.isNullOrBlank() && projectId != "configured") {
+                    OutlinedButton(
+                        onClick = {
+                            try {
+                                val url = "https://console.firebase.google.com/project/$projectId/appcheck/apps"
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            } catch (_: Exception) {
+                            }
+                        }
+                    ) {
+                        Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Firebase Console")
+                    }
+                }
+            }
             TextButton(onClick = onDismiss) {
                 Text("Dismiss")
             }
             if (onRetry != null) {
-                Spacer(modifier = Modifier.width(8.dp))
                 Button(
                     onClick = onRetry,
                     colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = DeepSpaceBlack),

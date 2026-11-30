@@ -69,6 +69,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val researchRepository = WebResearchRepository()
     val voiceManager = JarvisVoiceManager(application)
     val firebaseInitState: StateFlow<com.example.ai.FirebaseInitState> = com.example.ai.FirebaseBootstrap.state
+    val appCheckDebugToken: StateFlow<String?> = com.example.ai.AppCheckState.debugToken
+
+    init {
+        com.example.ai.getAppCheckDebugToken(application)
+    }
 
     val chatMessages: StateFlow<List<ChatMessageEntity>> = repository.chatMessages
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -811,6 +816,17 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun dismissError() {
         _lastError.value = null
         _lastQuotaExceeded.value = false
+    }
+
+    fun updateAppCheckDebugToken(token: String) {
+        val result = com.example.ai.applyCustomDebugToken(getApplication(), token)
+        result.onSuccess {
+            _lastError.value = null
+            _lastQuotaExceeded.value = false
+            _statusBanner.value = "App Check debug token applied. Tap Retry to test Gemini AI."
+        }.onFailure { err ->
+            _statusBanner.value = err.localizedMessage ?: "Invalid debug token."
+        }
     }
 
     override fun onCleared() {

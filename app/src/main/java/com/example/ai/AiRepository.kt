@@ -325,13 +325,16 @@ class AiRepository(context: Context) {
             lower.contains("429") ||
             lower.contains("resource_exhausted") ||
             lower.contains("rate limit")
+        val isAppCheck = lower.contains("app check") ||
+            lower.contains("token is invalid") ||
+            lower.contains("attestation") ||
+            lower.contains("403")
         val isConfig = lower.contains("not configured") ||
             lower.contains("firebaseapp") ||
-            lower.contains("google-services") ||
-            lower.contains("app check") ||
-            lower.contains("403")
+            lower.contains("google-services")
         val userFriendly = when {
             isQuota -> "Gemini free-tier quota limit reached. Your conversation and work are preserved—please retry shortly. Paid models remain disabled ($0 budget)."
+            isAppCheck -> "Firebase App Check token is invalid ($msg). On a debug APK installed on your phone, tap Copy Token below (or open Core → System) and add it in Firebase Console → App Check → Apps → Manage debug tokens."
             isConfig -> msg
             else -> "AI connection error: $msg"
         }

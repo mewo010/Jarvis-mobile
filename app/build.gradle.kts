@@ -20,6 +20,8 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    val ciDebugToken = (System.getenv("APPCHECK_DEBUG_TOKEN") ?: "").trim().replace("\"", "")
+    buildConfigField("String", "APPCHECK_DEBUG_TOKEN", "\"$ciDebugToken\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,

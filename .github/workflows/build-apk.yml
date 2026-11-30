@@ -89,6 +89,8 @@ jobs:
         run: gradle :app:testDebugUnitTest --no-daemon
 
       - name: Build Debug APK
+        env:
+          APPCHECK_DEBUG_TOKEN: ${{ secrets.APPCHECK_DEBUG_TOKEN }}
         run: gradle :app:assembleDebug --no-daemon --stacktrace
 
       - name: Verify APK Output

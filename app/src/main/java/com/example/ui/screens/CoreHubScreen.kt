@@ -2,6 +2,8 @@ package com.example.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,8 +25,10 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudQueue
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Public
@@ -47,6 +51,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -59,9 +64,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.ai.FREE_GEMINI_MODELS
 import com.example.data.local.JarvisPreferences
 import com.example.data.local.MemoryEntity
@@ -121,6 +130,8 @@ fun CoreHubScreen(
     onRunResearch: (String) -> Unit,
     onSaveResearchToProject: () -> Unit,
     // System actions
+    appCheckDebugToken: String? = null,
+    onUpdateAppCheckDebugToken: (String) -> Unit = {},
     onSelectModel: (String) -> Unit,
     onCreatePwaCloudflareKit: () -> Unit,
     onExportBackup: () -> Unit,
@@ -184,9 +195,11 @@ fun CoreHubScreen(
                 preferences = preferences,
                 storageStats = storageStats,
                 firebaseInitState = firebaseInitState,
+                appCheckDebugToken = appCheckDebugToken,
                 isOnline = isOnline,
                 isRecognitionAvailable = isRecognitionAvailable,
                 ttsReady = ttsReady,
+                onUpdateAppCheckDebugToken = onUpdateAppCheckDebugToken,
                 onSelectModel = onSelectModel,
                 onCreatePwaCloudflareKit = onCreatePwaCloudflareKit,
                 onExportBackup = onExportBackup
@@ -706,13 +719,18 @@ private fun SystemDashboardTab(
     preferences: JarvisPreferences,
     storageStats: StorageStats,
     firebaseInitState: com.example.ai.FirebaseInitState,
+    appCheckDebugToken: String?,
     isOnline: Boolean,
     isRecognitionAvailable: Boolean,
     ttsReady: Boolean,
+    onUpdateAppCheckDebugToken: (String) -> Unit,
     onSelectModel: (String) -> Unit,
     onCreatePwaCloudflareKit: () -> Unit,
     onExportBackup: () -> Unit
 ) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var customTokenInput by rememberSaveable { mutableStateOf("") }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -792,6 +810,105 @@ private fun SystemDashboardTab(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
+                }
+            }
+        }
+
+        if (BuildConfig.DEBUG && firebaseInitState is com.example.ai.FirebaseInitState.Ready) {
+            item {
+                val projectId = firebaseInitState.projectId
+                GlassHudCard(borderColor = ElectricCyan) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Key, contentDescription = null, tint = ElectricCyan)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "APP CHECK PHONE DEBUG TOKEN",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = ElectricCyan
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Debug APKs installed directly on a phone must register this token in Firebase Console → App Check → Apps → com.aistudio.jarvismobile.jrv4xk → Manage debug tokens.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (!appCheckDebugToken.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = ElevatedNavy,
+                            border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = appCheckDebugToken,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = ElectricCyan,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(appCheckDebugToken))
+                                    Toast.makeText(context, "Debug token copied", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("copy_appcheck_token_system")
+                            ) {
+                                Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Copy Token")
+                            }
+                            if (projectId != "configured") {
+                                OutlinedButton(
+                                    onClick = {
+                                        try {
+                                            val url = "https://console.firebase.google.com/project/$projectId/appcheck/apps"
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                        } catch (_: Exception) {
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Console")
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = customTokenInput,
+                        onValueChange = { customTokenInput = it },
+                        label = { Text("Or paste a registered debug token UUID") },
+                        placeholder = { Text("xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("custom_appcheck_token_input")
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Button(
+                        onClick = {
+                            onUpdateAppCheckDebugToken(customTokenInput)
+                            customTokenInput = ""
+                        },
+                        enabled = customTokenInput.isNotBlank(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("apply_appcheck_token_button")
+                    ) {
+                        Text("Apply Debug Token")
+                    }
                 }
             }
         }
