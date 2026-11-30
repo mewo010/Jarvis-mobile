@@ -16,3 +16,10 @@
 local.properties
 .env
 debug.keystore
+*.jks
+*.keystore
+*.apk
+*.aab
+/.build-outputs
+google-services.json
+app/google-services.json
