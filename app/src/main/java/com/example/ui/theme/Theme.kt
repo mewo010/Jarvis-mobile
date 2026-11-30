@@ -12,8 +12,8 @@ private val JarvisDarkColorScheme = darkColorScheme(
     onPrimary = DeepSpaceBlack,
     primaryContainer = DeepBlueAccent,
     onPrimaryContainer = CyanSoft,
-    secondary = CobaltBlue,
-    onSecondary = IceWhite,
+    secondary = TealHud,
+    onSecondary = DeepSpaceBlack,
     secondaryContainer = ElevatedNavy,
     onSecondaryContainer = CyanSoft,
     tertiary = AmberWorking,
@@ -25,16 +25,16 @@ private val JarvisDarkColorScheme = darkColorScheme(
     surfaceVariant = ElevatedNavy,
     onSurfaceVariant = SlateCyan,
     outline = GlassBorderCyan,
-    outlineVariant = DeepBlueAccent,
+    outlineVariant = CyanHairline,
     error = CrimsonAlert,
     onError = IceWhite
 )
 
 private val JarvisShapes = Shapes(
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
-    extraLarge = RoundedCornerShape(28.dp)
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(24.dp),
+    extraLarge = RoundedCornerShape(30.dp)
 )
 
 @Composable

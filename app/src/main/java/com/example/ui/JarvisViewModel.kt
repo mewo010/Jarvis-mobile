@@ -8,7 +8,13 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AiGenerationResult
 import com.example.ai.AiRepository
+import com.example.ai.GeminiLiveVoiceClient
 import com.example.ai.GeneratedProjectSpec
+import com.example.ai.LiveModelPolicy
+import com.example.ai.LiveSessionStatus
+import com.example.ai.LiveToolConfirmationRequest
+import com.example.ai.LiveToolsBridge
+import com.example.ai.LiveVoiceUiState
 import com.example.ai.OrbState
 import com.example.ai.SensitiveDataGuard
 import com.example.data.local.AppDatabase
@@ -79,6 +85,64 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     val firebaseInitState: StateFlow<com.example.ai.FirebaseInitState> = com.example.ai.FirebaseBootstrap.state
     val appCheckDebugToken: StateFlow<String?> = com.example.ai.AppCheckState.debugToken
 
+    private val _pendingLiveToolConfirmation = MutableStateFlow<LiveToolConfirmationRequest?>(null)
+    val pendingLiveToolConfirmation: StateFlow<LiveToolConfirmationRequest?> = _pendingLiveToolConfirmation.asStateFlow()
+
+    private val liveToolsBridge = LiveToolsBridge(
+        repository = repository,
+        researchRepository = researchRepository,
+        systemStatusProvider = {
+            val prefs = preferences.first()
+            mapOf(
+                "online" to isNetworkAvailable().toString(),
+                "billingMode" to "$0 Free Tier Only",
+                "chatModel" to prefs.selectedModelId,
+                "liveVoiceModel" to prefs.liveModelId,
+                "liveVoicePersona" to prefs.liveVoiceName,
+                "firebaseState" to firebaseInitState.value.javaClass.simpleName
+            )
+        },
+        onRequestConfirmation = { req ->
+            _pendingLiveToolConfirmation.value = req
+        }
+    )
+
+    private val liveVoiceClient = GeminiLiveVoiceClient(
+        context = application.applicationContext,
+        toolsBridge = liveToolsBridge,
+        onPersistTurn = { userText, assistantText, modelId ->
+            val now = System.currentTimeMillis()
+            if (userText.isNotBlank()) {
+                repository.insertChatMessage(
+                    ChatMessageEntity(
+                        role = "user",
+                        content = userText,
+                        modelUsed = modelId,
+                        timestamp = now
+                    )
+                )
+            }
+            if (assistantText.isNotBlank()) {
+                repository.insertChatMessage(
+                    ChatMessageEntity(
+                        role = "model",
+                        content = assistantText,
+                        modelUsed = modelId,
+                        timestamp = now + 1L
+                    )
+                )
+            }
+        },
+        onCancelPendingToolCalls = { cancelledIds ->
+            val current = _pendingLiveToolConfirmation.value
+            if (current != null && current.id in cancelledIds) {
+                _pendingLiveToolConfirmation.value = null
+            }
+        }
+    )
+
+    val liveVoiceState: StateFlow<LiveVoiceUiState> = liveVoiceClient.uiState
+
     init {
         com.example.ai.getAppCheckDebugToken(application)
         updateChecker.let { AppUpdateChecker.cleanupPendingApks(application) }
@@ -118,7 +182,16 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     val isListening: StateFlow<Boolean> = voiceManager.isListening
     val isSpeaking: StateFlow<Boolean> = voiceManager.isSpeaking
-    val rmsLevel: StateFlow<Float> = voiceManager.rmsLevel
+    val rmsLevel: StateFlow<Float> = combine(
+        voiceManager.rmsLevel,
+        liveVoiceState
+    ) { legacyRms, live ->
+        when {
+            live.isSessionConnected && live.isAssistantSpeaking -> live.playbackRms
+            live.isSessionConnected && !live.isMicMuted -> live.micRms
+            else -> legacyRms
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0f)
     val partialTranscript: StateFlow<String> = voiceManager.partialTranscript
     val voiceError: StateFlow<String?> = voiceManager.voiceError
     val availableVoices: StateFlow<List<VoiceOption>> = voiceManager.availableVoices
@@ -190,14 +263,26 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         isSpeaking,
         _isWorking,
         _isThinking,
-        _lastError
-    ) { listening, speaking, working, thinking, err ->
+        _lastError,
+        liveVoiceState
+    ) { values ->
+        val listening = values[0] as Boolean
+        val speaking = values[1] as Boolean
+        val working = values[2] as Boolean
+        val thinking = values[3] as Boolean
+        val err = values[4] as String?
+        val live = values[5] as LiveVoiceUiState
         when {
+            live.status == LiveSessionStatus.CONNECTING -> OrbState.THINKING
+            live.isSessionConnected && (live.isAssistantSpeaking || live.status == LiveSessionStatus.SPEAKING) -> OrbState.SPEAKING
+            live.isSessionConnected && live.status == LiveSessionStatus.THINKING -> OrbState.THINKING
+            live.isSessionConnected && (live.status == LiveSessionStatus.LISTENING || live.status == LiveSessionStatus.INTERRUPTED) -> OrbState.LISTENING
+            live.isSessionConnected && live.status == LiveSessionStatus.PAUSED -> OrbState.IDLE
             listening -> OrbState.LISTENING
             working -> OrbState.WORKING
             thinking -> OrbState.THINKING
             speaking -> OrbState.SPEAKING
-            err != null -> OrbState.ERROR
+            err != null || live.status == LiveSessionStatus.ERROR -> OrbState.ERROR
             else -> OrbState.IDLE
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), OrbState.IDLE)
@@ -506,9 +591,96 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // Voice Controls (with Barge-In interruption)
+    // Gemini Live Bidirectional Voice Controls
+    fun startLiveVoiceSession(forceRefreshAppCheck: Boolean = false) {
+        _lastError.value = null
+        if (chatJob?.isActive == true) {
+            chatJob?.cancel()
+            _isThinking.value = false
+        }
+        voiceManager.stopListening()
+        voiceManager.stopSpeaking()
+
+        viewModelScope.launch {
+            val prefs = preferences.first()
+            val memoriesSnapshot = repository.getEnabledMemories()
+            liveVoiceClient.startSession(
+                modelId = prefs.liveModelId,
+                voiceName = prefs.liveVoiceName,
+                memories = memoriesSnapshot,
+                forceRefreshAppCheck = forceRefreshAppCheck
+            )
+        }
+    }
+
+    fun toggleLiveMicMute() {
+        val current = liveVoiceState.value
+        if (!current.isSessionConnected) return
+        liveVoiceClient.setMicMuted(!current.isMicMuted)
+    }
+
+    fun interruptLiveVoice() {
+        if (liveVoiceState.value.isSessionConnected) {
+            liveVoiceClient.interruptAssistantNow()
+        } else {
+            voiceManager.stopSpeaking()
+        }
+    }
+
+    fun endLiveVoiceSession() {
+        _pendingLiveToolConfirmation.value = null
+        liveVoiceClient.endSession()
+    }
+
+    fun switchToStandardVoiceFallback(reason: String? = null) {
+        liveVoiceClient.switchToFallbackMode(reason)
+        viewModelScope.launch { repository.setUseLiveVoiceMode(false) }
+    }
+
+    fun switchToLiveVoiceMode() {
+        voiceManager.stopListening()
+        voiceManager.stopSpeaking()
+        liveVoiceClient.clearError()
+        viewModelScope.launch { repository.setUseLiveVoiceMode(true) }
+    }
+
+    fun clearLiveVoiceError() {
+        liveVoiceClient.clearError()
+    }
+
+    fun approvePendingLiveTool() {
+        val req = _pendingLiveToolConfirmation.value ?: return
+        _pendingLiveToolConfirmation.value = null
+        viewModelScope.launch {
+            val outcome = liveToolsBridge.executeConfirmedAction(req)
+            _statusBanner.value = outcome
+            liveVoiceClient.sendTextContextHint("User confirmed and completed action: $outcome Acknowledge briefly.")
+        }
+    }
+
+    fun dismissPendingLiveTool() {
+        val req = _pendingLiveToolConfirmation.value ?: return
+        _pendingLiveToolConfirmation.value = null
+        liveVoiceClient.sendTextContextHint("User declined '${req.summary}'. Acknowledge briefly and proceed.")
+    }
+
+    fun onAppBackgrounded() {
+        val live = liveVoiceState.value
+        if (live.isSessionConnected && !live.isMicMuted) {
+            liveVoiceClient.setMicMuted(
+                muted = true,
+                notice = "Microphone paused automatically while Jarvis Mobile is in the background."
+            )
+        }
+        voiceManager.stopListening()
+    }
+
+    // Legacy Voice Controls (Fallback: SpeechRecognizer + Streaming Text + Android TTS)
     fun startVoiceConversation() {
         _lastError.value = null
+        if (liveVoiceState.value.isSessionConnected) {
+            liveVoiceClient.endSession()
+        }
         if (chatJob?.isActive == true) {
             chatJob?.cancel()
             _isThinking.value = false
@@ -979,6 +1151,23 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { repository.setSpeechLocaleTag(localeTag) }
     }
 
+    fun setLiveVoiceName(voiceName: String) {
+        val safeVoice = LiveModelPolicy.getSafeLiveVoiceName(voiceName)
+        viewModelScope.launch { repository.setLiveVoiceName(safeVoice) }
+    }
+
+    fun setLiveModelId(modelId: String) {
+        val safeModel = LiveModelPolicy.getSafeFreeLiveModelId(modelId)
+        viewModelScope.launch { repository.setLiveModelId(safeModel) }
+    }
+
+    fun setUseLiveVoiceMode(enabled: Boolean) {
+        if (!enabled && liveVoiceState.value.isSessionConnected) {
+            liveVoiceClient.switchToFallbackMode("Switched to Standard Voice Fallback.")
+        }
+        viewModelScope.launch { repository.setUseLiveVoiceMode(enabled) }
+    }
+
     fun checkForAppUpdates(repoInput: String? = null) {
         viewModelScope.launch {
             val prefs = preferences.first()
@@ -1105,6 +1294,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
+        liveVoiceClient.release()
         voiceManager.release()
     }
 }

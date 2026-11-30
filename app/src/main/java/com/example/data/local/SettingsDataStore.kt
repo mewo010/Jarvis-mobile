@@ -22,6 +22,9 @@ data class JarvisPreferences(
     val followSpeechLanguage: Boolean = true,
     val handsFreeVoiceLoop: Boolean = false,
     val speechLocaleTag: String = "",
+    val liveVoiceName: String = "Charon",
+    val liveModelId: String = "gemini-2.5-flash-native-audio-preview-12-2025",
+    val useLiveVoiceMode: Boolean = true,
     val updateRepoSlug: String = "",
     val autoCheckUpdates: Boolean = true
 )
@@ -36,6 +39,9 @@ class SettingsDataStore(private val context: Context) {
         val FOLLOW_SPEECH_LANGUAGE = booleanPreferencesKey("follow_speech_language")
         val HANDS_FREE_VOICE_LOOP = booleanPreferencesKey("hands_free_voice_loop")
         val SPEECH_LOCALE_TAG = stringPreferencesKey("speech_locale_tag")
+        val LIVE_VOICE_NAME = stringPreferencesKey("live_voice_name")
+        val LIVE_MODEL_ID = stringPreferencesKey("live_model_id")
+        val USE_LIVE_VOICE_MODE = booleanPreferencesKey("use_live_voice_mode")
         val UPDATE_REPO_SLUG = stringPreferencesKey("update_repo_slug")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
     }
@@ -50,6 +56,9 @@ class SettingsDataStore(private val context: Context) {
             followSpeechLanguage = prefs[Keys.FOLLOW_SPEECH_LANGUAGE] ?: true,
             handsFreeVoiceLoop = prefs[Keys.HANDS_FREE_VOICE_LOOP] ?: false,
             speechLocaleTag = prefs[Keys.SPEECH_LOCALE_TAG] ?: "",
+            liveVoiceName = prefs[Keys.LIVE_VOICE_NAME] ?: "Charon",
+            liveModelId = prefs[Keys.LIVE_MODEL_ID] ?: "gemini-2.5-flash-native-audio-preview-12-2025",
+            useLiveVoiceMode = prefs[Keys.USE_LIVE_VOICE_MODE] ?: true,
             updateRepoSlug = prefs[Keys.UPDATE_REPO_SLUG] ?: "",
             autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true
         )
@@ -85,6 +94,18 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setSpeechLocaleTag(localeTag: String) {
         context.jarvisDataStore.edit { it[Keys.SPEECH_LOCALE_TAG] = localeTag.trim() }
+    }
+
+    suspend fun setLiveVoiceName(voiceName: String) {
+        context.jarvisDataStore.edit { it[Keys.LIVE_VOICE_NAME] = voiceName.trim().ifBlank { "Charon" } }
+    }
+
+    suspend fun setLiveModelId(modelId: String) {
+        context.jarvisDataStore.edit { it[Keys.LIVE_MODEL_ID] = modelId.trim() }
+    }
+
+    suspend fun setUseLiveVoiceMode(enabled: Boolean) {
+        context.jarvisDataStore.edit { it[Keys.USE_LIVE_VOICE_MODE] = enabled }
     }
 
     suspend fun setUpdateRepoSlug(repoSlug: String) {

@@ -24,19 +24,14 @@
 - **Resilient Error Handling:** Displays actionable retry banners for network timeouts, quota limits, and App Check debug token verification.
 - **Quick Module Launcher:** Horizontal HUD strip to jump straight to Voice, Developer, Projects, Files, Tasks, Memory, Research, or System.
 
-### 2. Streaming Voice Pipeline (`Voice`)
-- **Low-Latency Sentence-by-Sentence Streaming TTS:** Rather than waiting for Gemini's entire response to finish, `JarvisViewModel` feeds streamed tokens through `ReasoningFilter` → `StreamingSentenceSplitter` → `JarvisVoiceManager`, starting speech as soon as the first sentence completes.
-- **Reasoning & Speech Sanitization (`VoicePipelineUtils`):**
-  - Strips `<think>`, `<thinking>`, and `<reasoning>` blocks across chunk boundaries before displaying or speaking.
-  - Cleans Markdown symbols, strips URLs from `[label](url)` links, replaces fenced code blocks with `"Code block available on screen."`, and filters emojis/symbols without breaking Latin, Hebrew, Arabic, Cyrillic, Japanese, Korean, or Chinese scripts.
-- **Barge-In Interruption:** Tapping the microphone while JARVIS is thinking or speaking immediately cancels active TTS/generation and starts listening.
-- **Multilingual Voice Support:**
-  - **Microphone Recognition Presets:** `Auto`, `en-GB`, `en-US`, `he-IL`, `ar-SA`, `es-ES`, `fr-FR`, `de-DE`, `tr-TR`, and `ja-JP`.
-  - **Auto-Follow Reply Language:** Script detection automatically selects a matching installed TTS voice/language when replies use Hebrew, Arabic, Russian, Japanese, Korean, or Chinese.
-  - **Installed Voice Picker & Tuning:** Prioritizes British (`en-GB`) on-device voices first, exposes installed multilingual TTS voices, and lets you adjust speech speed (`0.6x–1.6x`) and vocal pitch (`0.7–1.3`).
-- **Hands-Free Voice Loop:** Optional continuous conversation toggle that automatically re-arms the microphone after JARVIS finishes speaking all queued sentences.
-- **Turn Latency Metrics:** Displays `First word`, `First audio`, `Total` time, and filtered reasoning character counts after each voice turn.
-- **Keyboard Dictation Fallback:** Built-in text/keyboard-mic box for devices where Google `SpeechRecognizer` is unavailable.
+### 2. True Real-Time Gemini Live Voice (`Voice`)
+- **Bidirectional Gemini Live API (`GeminiLiveVoiceClient`):** Persistent WebSocket session via Firebase AI Logic (`GenerativeBackend.googleAI()`) streaming **16 kHz mono PCM** microphone audio in and receiving **24 kHz mono PCM** native generated voice audio out (`gemini-2.5-flash-native-audio-preview-12-2025` default, or `gemini-3.1-flash-live-preview` preview, both **$0 Free Tier**).
+- **Real Barge-In Interruption (`LiveAudioEngine` + `EpochPlaybackQueue`):** Server-side voice activity detection (`ActivityHandling.INTERRUPT`) and the manual **Interrupt** button immediately pause and `flush()` `AudioTrack`, advance the playback epoch, purge queued frames so zero stale audio plays, and transition cleanly to your latest request.
+- **Hardware Echo Cancellation & AudioFocus:** Captures via `VOICE_COMMUNICATION` with `AcousticEchoCanceler` + `NoiseSuppressor` (when supported by device hardware) and automatically mutes/pauses on audio focus loss or when backgrounded.
+- **British-Inspired Assistant Personas:** Defaults to `Charon` (calm, informative male register) with curated selector (`Charon`, `Orus`, `Iapetus`, `Rasalgethi`, `Alnilam`, `Gacrux`, `Kore`, `Puck`), shaped for concise natural spoken English while preserving full user/assistant transcriptions in Room SQLite.
+- **Session Controls & Resumption:** Full **Start**, **Mute/Pause Mic**, **Resume Mic**, **Interrupt**, **End Session**, live session duration timer (`MM:SS`), context-window compression, and `SessionResumptionConfig` auto-reconnect support.
+- **Voice Workspace Tools (Confirmation-Gated):** Safely query saved Projects, Files, Tasks, Memories, System Status, or Web Research by voice; mutating actions (`create_task`, `save_memory`, `create_project`, `delete_*`) always require explicit on-screen **Approve** confirmation before touching local storage.
+- **Standard Voice Fallback Mode:** Automatic/one-tap fallback to Android `SpeechRecognizer` + streaming Gemini Flash + `ReasoningFilter` + `StreamingSentenceSplitter` + sentence-level `TextToSpeech` + keyboard dictation whenever Live API is offline, rate-limited, or disabled.
 
 ### 3. AI Software Developer (`Dev`)
 - **Multi-Language Project Generation:** Supports `Python`, `HTML`, `JavaScript`, `TypeScript`, `React`, `CSS`, `Kotlin`, and `Java`.
@@ -56,10 +51,10 @@
 - **Memory (`MEMORY`):** Store persistent facts, coding rules, preferences, or project details locally; toggle individual memories on/off to control what gets injected into Gemini's system context.
 - **Web Research (`RESEARCH`):** Queries free, no-key public APIs (**Wikipedia API**, **Hacker News Algolia API**, and **GitHub Search API**), synthesizes a cited Markdown report with Gemini, opens verified source links, and saves full reports (`RESEARCH_REPORT.md`) directly to Projects.
 - **System Dashboard (`SYSTEM`):**
-  - **App Version & Updates (`AppUpdateChecker`):** Shows installed version/build number, lets you configure your GitHub `owner/repo` (auto-populated on CI builds), toggle auto-check on launch, inspect release notes & APK size, and update directly via browser download. Also surfaces a top-bar **UPDATE** pill and modal prompt whenever a newer GitHub release is detected.
-  - **Billing Policy & Model Picker:** Enforces $0 free-tier models (`gemini-3.8-flash`, `gemini-3.5-flash-lite`).
+  - **App Version & Updates (`AppUpdateChecker`):** Shows installed version/build number, lets you configure your GitHub `owner/repo` (auto-populated on CI builds), toggle auto-check on launch, inspect release notes & APK size, and download/install updates in-app with automatic temp APK cleanup.
+  - **Billing Policy & Model Picker:** Enforces $0 free-tier models (`gemini-3.8-flash`, `gemini-3.5-flash-lite`, plus Live audio models).
   - **Firebase & App Check Phone Debug Token Manager:** Shows Firebase init status, displays the device's App Check debug UUID with **Copy Token** and **Firebase Console** deep-link, and lets you paste/apply a custom registered debug token at runtime.
-  - **Service Health & Storage Telemetry:** Live checks for Gemini/App Check, SpeechRecognizer, TTS, Room SQLite, and Research endpoints, plus stored project/file/memory/task/message counts and backup export.
+  - **Service Health & Storage Telemetry:** Live checks for Gemini/App Check, Gemini Live Native Audio, SpeechRecognizer, TTS, Room SQLite, and Research endpoints, plus stored project/file/memory/task/message counts and backup export.
 
 ---
 
@@ -73,38 +68,43 @@
 │   ├── build.gradle.kts             # Android config, dynamic CI versionCode/BuildConfig, dependencies
 │   └── src/
 │       ├── main/
-│       │   ├── AndroidManifest.xml  # Permissions (INTERNET, RECORD_AUDIO), FileProvider, queries
+│       │   ├── AndroidManifest.xml  # Permissions (INTERNET, RECORD_AUDIO, REQUEST_INSTALL_PACKAGES), FileProvider
 │       │   ├── res/                 # Adaptive icon, XML FileProvider paths, strings & themes
 │       │   └── java/com/example/
-│       │       ├── MainActivity.kt                # Edge-to-edge Scaffold, adaptive NavBar/Rail, Update dialog
+│       │       ├── MainActivity.kt                # Edge-to-edge Scaffold, adaptive NavBar/Rail, Lifecycle pause, Update dialog
 │       │       ├── ai/
-│       │       │   ├── AiRepository.kt            # Gemini streaming, project/task/research generation, App Check gate
-│       │       │   ├── AppCheckInit.kt            # Safe one-time Firebase + App Check debug/Play Integrity setup
-│       │       │   ├── FreeTierModels.kt          # Free Gemini model catalog & OrbState enum
+│       │       │   ├── AiRepository.kt            # Gemini streaming chat, project/task/research generation
+│       │       │   ├── AppCheckInit.kt            # Safe one-time Firebase + App Check debug/reCAPTCHA setup
+│       │       │   ├── GeminiLiveVoiceClient.kt   # Real-time Gemini Live bidirectional audio & VAD interruption client
+│       │       │   ├── JarvisModels.kt            # Free Gemini model catalog & OrbState enum
+│       │       │   ├── LiveJarvisModels.kt        # Live API models, voice persona catalog, status & UI state
+│       │       │   ├── LiveToolsBridge.kt         # Safe Live function calling + user-confirmation mutating tool guard
 │       │       │   └── SensitiveDataGuard.kt      # Credential detection & redaction
 │       │       ├── data/local/
 │       │       │   ├── AppDatabase.kt             # Room database, Entities & DAOs (Projects, Files, Tasks, Memory, Chat)
 │       │       │   ├── JarvisRepository.kt        # Unified data access layer
-│       │       │   └── SettingsDataStore.kt       # DataStore preferences (model, voice, locale, update repo)
+│       │       │   └── SettingsDataStore.kt       # DataStore preferences (models, Live voice, TTS, locale, update repo)
 │       │       ├── export/
 │       │       │   ├── HtmlPreviewSanitizer.kt    # Sandboxed HTML preview builder
 │       │       │   └── ZipExporter.kt             # Project ZIP & workspace JSON backup + PWA starter kit
 │       │       ├── research/
 │       │       │   └── WebResearchRepository.kt   # Wikipedia, Hacker News & GitHub public search APIs
 │       │       ├── ui/
-│       │       │   ├── JarvisViewModel.kt         # StateFlows, streaming chat/TTS orchestration, update checker
+│       │       │   ├── JarvisViewModel.kt         # StateFlows, Live + Fallback voice orchestration, update checker
 │       │       │   ├── components/                # GlassHudCard, JarvisOrb, WaveformVisualizer, Dialogs
-│       │       │   ├── screens/                   # Home, Voice, Developer, ProjectsAndFiles, CoreHub
-│       │       │   └── theme/                     # Material 3 dark cyan/navy HUD theme & JetBrains Mono/typography
+│       │       │   ├── screens/                   # Home, Voice (Live HUD + Fallback), Developer, Projects, CoreHub
+│       │       │   └── theme/                     # Material 3 dark cyan/navy HUD theme & typography
 │       │       ├── update/
-│       │       │   └── AppUpdateChecker.kt        # GitHub Releases API check, semver/build comparison, APK asset parser
+│       │       │   └── AppUpdateChecker.kt        # GitHub Releases API check, temp APK download & install cleanup
 │       │       └── voice/
-│       │           ├── JarvisVoiceManager.kt      # SpeechRecognizer + multi-utterance TextToSpeech engine
+│       │           ├── LiveAudioEngine.kt         # 16kHz AudioRecord + AEC, 24kHz AudioTrack, EpochPlaybackQueue, AudioFocus
+│       │           ├── JarvisVoiceManager.kt      # Fallback SpeechRecognizer + multi-utterance TextToSpeech engine
 │       │           └── VoicePipelineUtils.kt      # ReasoningFilter, StreamingSentenceSplitter, SpeakableTextSanitizer
 │       └── test/java/com/example/
 │           ├── AppUpdateCheckerTest.kt            # Slug normalization, semver/build comparison & JSON asset tests
 │           ├── ExampleRobolectricTest.kt          # Firebase/App Check safe init & configuration error tests
 │           ├── ExampleUnitTest.kt                 # Basic JVM unit test
+│           ├── GeminiLiveVoiceTest.kt             # Live model policy, PCM RMS, epoch interruption queue, Live tools & prefs
 │           └── VoicePipelineUtilsTest.kt          # Reasoning filter, sentence splitter & script detection tests
 ├── build.gradle.kts
 ├── gradle/libs.versions.toml                      # Version catalog

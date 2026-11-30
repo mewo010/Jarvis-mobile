@@ -3,9 +3,17 @@ package com.example.ui.components
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -13,13 +21,15 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Warning
@@ -33,9 +43,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -44,6 +57,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.ai.FirebaseBootstrap
@@ -57,29 +71,87 @@ import com.example.ui.theme.DeepSpaceBlack
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.ElevatedNavy
 import com.example.ui.theme.GlassBorderCyan
+import com.example.ui.theme.GlassSurfaceFill
 
 @Composable
 fun GlassHudCard(
     modifier: Modifier = Modifier,
     borderColor: Color = GlassBorderCyan,
+    containerColor: Color = GlassSurfaceFill,
+    showCornerTicks: Boolean = true,
+    animateSize: Boolean = true,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val reducedMotion = rememberReducedMotion()
+    val sizeMod = if (animateSize && !reducedMotion) {
+        modifier.animateContentSize(animationSpec = tween(durationMillis = 220))
+    } else {
+        modifier
+    }
+
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = sizeMod.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
-        color = DarkNavyPanel.copy(alpha = 0.88f),
+        color = containerColor,
         border = BorderStroke(
             width = 1.dp,
             brush = Brush.linearGradient(
-                listOf(borderColor.copy(alpha = 0.85f), borderColor.copy(alpha = 0.28f))
+                listOf(
+                    borderColor.copy(alpha = 0.85f),
+                    borderColor.copy(alpha = 0.22f),
+                    borderColor.copy(alpha = 0.55f)
+                )
             )
         ),
         tonalElevation = 4.dp
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            content = content
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            borderColor.copy(alpha = 0.06f),
+                            Color.Transparent
+                        )
+                    )
+                )
+                .then(
+                    if (showCornerTicks) {
+                        Modifier.drawBehind {
+                            val tickLen = 10.dp.toPx()
+                            val inset = 6.dp.toPx()
+                            val stroke = 1.4.dp.toPx()
+                            val tickColor = borderColor.copy(alpha = 0.7f)
+                            // Top-left L-bracket
+                            drawLine(tickColor, Offset(inset, inset), Offset(inset + tickLen, inset), stroke)
+                            drawLine(tickColor, Offset(inset, inset), Offset(inset, inset + tickLen), stroke)
+                            // Bottom-right L-bracket
+                            drawLine(
+                                tickColor,
+                                Offset(size.width - inset, size.height - inset),
+                                Offset(size.width - inset - tickLen, size.height - inset),
+                                stroke
+                            )
+                            drawLine(
+                                tickColor,
+                                Offset(size.width - inset, size.height - inset),
+                                Offset(size.width - inset, size.height - inset - tickLen),
+                                stroke
+                            )
+                        }
+                    } else {
+                        Modifier
+                    }
+                )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                content = content
+            )
+        }
     }
 }
 
@@ -88,34 +160,55 @@ fun HudSectionHeader(
     title: String,
     subtitle: String? = null,
     icon: ImageVector? = null,
+    trailingBadge: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Row(
         modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        if (icon != null) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = ElectricCyan,
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-        }
-        Column {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onBackground
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f)
+        ) {
+            if (icon != null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ElectricCyan.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.4f)),
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = ElectricCyan,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(12.dp))
             }
+            Column {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+        if (trailingBadge != null) {
+            Spacer(modifier = Modifier.width(8.dp))
+            trailingBadge()
         }
     }
 }
@@ -124,20 +217,115 @@ fun HudSectionHeader(
 fun StatusPill(
     text: String,
     accentColor: Color = ElectricCyan,
+    showPulseDot: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    val reducedMotion = rememberReducedMotion()
+    val dotAlpha = if (showPulseDot && !reducedMotion) {
+        val transition = rememberInfiniteTransition(label = "pill_pulse")
+        val alpha by transition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 950, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "pill_dot_alpha"
+        )
+        alpha
+    } else {
+        1f
+    }
+
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(50),
         color = accentColor.copy(alpha = 0.14f),
-        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f))
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.48f))
     ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = accentColor,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-        )
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (showPulseDot) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .background(accentColor.copy(alpha = dotAlpha), CircleShape)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+            }
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelSmall,
+                color = accentColor
+            )
+        }
+    }
+}
+
+@Composable
+fun EmptyStateHudCard(
+    icon: ImageVector,
+    title: String,
+    description: String,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+    accentColor: Color = ElectricCyan,
+    modifier: Modifier = Modifier
+) {
+    GlassHudCard(
+        modifier = modifier,
+        borderColor = accentColor.copy(alpha = 0.55f)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = accentColor.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, accentColor.copy(alpha = 0.4f)),
+                modifier = Modifier.size(52.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+            if (actionLabel != null && onAction != null) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Button(
+                    onClick = onAction,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = accentColor,
+                        contentColor = DeepSpaceBlack
+                    )
+                ) {
+                    Text(actionLabel)
+                }
+            }
+        }
     }
 }
 
@@ -237,7 +425,7 @@ fun ErrorRetryBanner(
                             }
                         }
                     ) {
-                        Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("Firebase Console")
                     }
@@ -270,7 +458,7 @@ fun SensitivePromptDialog(
 ) {
     AlertDialog(
         onDismissRequest = onCancel,
-        containerColor = ElevatedNavy,
+        containerColor = DarkNavyPanel,
         icon = {
             Icon(Icons.Filled.Security, contentDescription = null, tint = AmberWorking)
         },

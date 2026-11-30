@@ -95,6 +95,9 @@ class JarvisRepository(
     suspend fun setFollowSpeechLanguage(enabled: Boolean) = settingsDataStore.setFollowSpeechLanguage(enabled)
     suspend fun setHandsFreeVoiceLoop(enabled: Boolean) = settingsDataStore.setHandsFreeVoiceLoop(enabled)
     suspend fun setSpeechLocaleTag(localeTag: String) = settingsDataStore.setSpeechLocaleTag(localeTag)
+    suspend fun setLiveVoiceName(voiceName: String) = settingsDataStore.setLiveVoiceName(voiceName)
+    suspend fun setLiveModelId(modelId: String) = settingsDataStore.setLiveModelId(modelId)
+    suspend fun setUseLiveVoiceMode(enabled: Boolean) = settingsDataStore.setUseLiveVoiceMode(enabled)
     suspend fun setUpdateRepoSlug(repoSlug: String) = settingsDataStore.setUpdateRepoSlug(repoSlug)
     suspend fun setAutoCheckUpdates(enabled: Boolean) = settingsDataStore.setAutoCheckUpdates(enabled)
 }
