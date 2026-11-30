@@ -1,0 +1,172 @@
+# Jarvis Mobile
+
+**Jarvis Mobile** (`com.aistudio.jarvismobile.jrv4xk`) is a native Android personal AI assistant built with **Kotlin** and **Jetpack Compose**, designed around a **$0.00 budget** and a **phone-only workflow** (buildable via GitHub Actions and installable directly from GitHub Releases on Android).
+
+---
+
+## Core Design Principles
+
+- **Strictly $0 Free Tier:** Uses only Firebase AI Logic Gemini free-tier models (`gemini-3.8-flash` and `gemini-3.5-flash-lite`), on-device Android speech APIs, local Room SQLite storage, public zero-auth research APIs, and GitHub Actions/Releases. Paid models, paid servers, and paid databases are excluded.
+- **No Hardcoded API Keys:** Uses Firebase AI Logic + Firebase App Check instead of embedding API keys in APK source code. Sensitive user prompts are scanned locally before sending.
+- **On-Device Ownership:** Conversations, projects, source files, tasks, and memories are stored locally in Room SQLite + DataStore Preferences and can be exported as ZIP archives or JSON workspace backups.
+- **Phone-Only CI/CD & Self-Updates:** Every push to `main` builds a debug APK in GitHub Actions, publishes it to GitHub Releases, and lets the installed Android app detect newer builds automatically.
+
+---
+
+## Features
+
+### 1. AI Command & Chat (`Home`)
+- **Animated HUD Orb (`JarvisOrb`):** Visualizes real-time state across `IDLE`, `LISTENING`, `THINKING`, `WORKING`, `SPEAKING`, and `ERROR` using microphone RMS levels.
+- **Streaming Gemini Chat:** Streams responses in real time with normalized multi-turn conversation history persisted in Room SQLite.
+- **Free-Tier Model Support:** Switch between `gemini-3.8-flash` and `gemini-3.5-flash-lite` in **Core → System**.
+- **Per-Message Actions:** Read any response aloud with TTS or save key snippets directly into persistent **Memory**.
+- **Sensitive Data Guard (`SensitiveDataGuard`):** Automatically scans outgoing prompts for leaked API keys (`AIza...`, `sk-...`), GitHub tokens (`ghp_`, `github_pat_`), private keys, or password assignments, offering one-tap **Redact & Send**, **Send Anyway**, or **Cancel**.
+- **Resilient Error Handling:** Displays actionable retry banners for network timeouts, quota limits, and App Check debug token verification.
+- **Quick Module Launcher:** Horizontal HUD strip to jump straight to Voice, Developer, Projects, Files, Tasks, Memory, Research, or System.
+
+### 2. Streaming Voice Pipeline (`Voice`)
+- **Low-Latency Sentence-by-Sentence Streaming TTS:** Rather than waiting for Gemini's entire response to finish, `JarvisViewModel` feeds streamed tokens through `ReasoningFilter` → `StreamingSentenceSplitter` → `JarvisVoiceManager`, starting speech as soon as the first sentence completes.
+- **Reasoning & Speech Sanitization (`VoicePipelineUtils`):**
+  - Strips `<think>`, `<thinking>`, and `<reasoning>` blocks across chunk boundaries before displaying or speaking.
+  - Cleans Markdown symbols, strips URLs from `[label](url)` links, replaces fenced code blocks with `"Code block available on screen."`, and filters emojis/symbols without breaking Latin, Hebrew, Arabic, Cyrillic, Japanese, Korean, or Chinese scripts.
+- **Barge-In Interruption:** Tapping the microphone while JARVIS is thinking or speaking immediately cancels active TTS/generation and starts listening.
+- **Multilingual Voice Support:**
+  - **Microphone Recognition Presets:** `Auto`, `en-GB`, `en-US`, `he-IL`, `ar-SA`, `es-ES`, `fr-FR`, `de-DE`, `tr-TR`, and `ja-JP`.
+  - **Auto-Follow Reply Language:** Script detection automatically selects a matching installed TTS voice/language when replies use Hebrew, Arabic, Russian, Japanese, Korean, or Chinese.
+  - **Installed Voice Picker & Tuning:** Prioritizes British (`en-GB`) on-device voices first, exposes installed multilingual TTS voices, and lets you adjust speech speed (`0.6x–1.6x`) and vocal pitch (`0.7–1.3`).
+- **Hands-Free Voice Loop:** Optional continuous conversation toggle that automatically re-arms the microphone after JARVIS finishes speaking all queued sentences.
+- **Turn Latency Metrics:** Displays `First word`, `First audio`, `Total` time, and filtered reasoning character counts after each voice turn.
+- **Keyboard Dictation Fallback:** Built-in text/keyboard-mic box for devices where Google `SpeechRecognizer` is unavailable.
+
+### 3. AI Software Developer (`Dev`)
+- **Multi-Language Project Generation:** Supports `Python`, `HTML`, `JavaScript`, `TypeScript`, `React`, `CSS`, `Kotlin`, and `Java`.
+- **Structured Full-Project Output:** Generates multi-file repositories including summary, architecture plan, dependency list, run instructions, `README.md`, and source files via Gemini structured output.
+- **Task-Tracked Pipeline:** Tracks generation steps in the Task Manager with live stage labels and cancel support.
+- **Instant Preview & Export:** Jump straight to project files, preview HTML apps inside a sandboxed `WebView`, or export `.zip` archives.
+
+### 4. Projects, Code Editor & Exporter (`Projects`)
+- **Project Library & File Explorer:** Browse all AI-generated and custom projects, search across filenames and file contents, create blank projects, or add/delete individual files.
+- **On-Device Code Editor:** Inspect and edit code in monospace font, copy file contents, and save changes directly to SQLite.
+- **Sandboxed HTML Preview (`HtmlPreviewSanitizer`):** Runs generated web projects safely inside the app.
+- **One-Tap ZIP & Backup Export (`ZipExporter`):** Packages any project into a `.zip` file or exports a full workspace backup (`.json`) via Android `FileProvider` share sheet.
+- **PWA + Cloudflare Starter Kit:** Built-in generator in **Core → System** that creates a full mobile-deployable Progressive Web App + Cloudflare Pages/Workers starter repo ready to export and push to GitHub.
+
+### 5. Core Hub (`Core`)
+- **Tasks (`TASKS`):** Create AI-generated step-by-step action plans from any goal, toggle step completion checklists, cancel running plans, or retry failed ones.
+- **Memory (`MEMORY`):** Store persistent facts, coding rules, preferences, or project details locally; toggle individual memories on/off to control what gets injected into Gemini's system context.
+- **Web Research (`RESEARCH`):** Queries free, no-key public APIs (**Wikipedia API**, **Hacker News Algolia API**, and **GitHub Search API**), synthesizes a cited Markdown report with Gemini, opens verified source links, and saves full reports (`RESEARCH_REPORT.md`) directly to Projects.
+- **System Dashboard (`SYSTEM`):**
+  - **App Version & Updates (`AppUpdateChecker`):** Shows installed version/build number, lets you configure your GitHub `owner/repo` (auto-populated on CI builds), toggle auto-check on launch, inspect release notes & APK size, and update directly via browser download. Also surfaces a top-bar **UPDATE** pill and modal prompt whenever a newer GitHub release is detected.
+  - **Billing Policy & Model Picker:** Enforces $0 free-tier models (`gemini-3.8-flash`, `gemini-3.5-flash-lite`).
+  - **Firebase & App Check Phone Debug Token Manager:** Shows Firebase init status, displays the device's App Check debug UUID with **Copy Token** and **Firebase Console** deep-link, and lets you paste/apply a custom registered debug token at runtime.
+  - **Service Health & Storage Telemetry:** Live checks for Gemini/App Check, SpeechRecognizer, TTS, Room SQLite, and Research endpoints, plus stored project/file/memory/task/message counts and backup export.
+
+---
+
+## Project Structure
+
+```text
+.
+├── .github/workflows/
+│   └── build-apk.yml                # GitHub Actions CI: tests, debug APK build & GitHub Release upload
+├── app/
+│   ├── build.gradle.kts             # Android config, dynamic CI versionCode/BuildConfig, dependencies
+│   └── src/
+│       ├── main/
+│       │   ├── AndroidManifest.xml  # Permissions (INTERNET, RECORD_AUDIO), FileProvider, queries
+│       │   ├── res/                 # Adaptive icon, XML FileProvider paths, strings & themes
+│       │   └── java/com/example/
+│       │       ├── MainActivity.kt                # Edge-to-edge Scaffold, adaptive NavBar/Rail, Update dialog
+│       │       ├── ai/
+│       │       │   ├── AiRepository.kt            # Gemini streaming, project/task/research generation, App Check gate
+│       │       │   ├── AppCheckInit.kt            # Safe one-time Firebase + App Check debug/Play Integrity setup
+│       │       │   ├── FreeTierModels.kt          # Free Gemini model catalog & OrbState enum
+│       │       │   └── SensitiveDataGuard.kt      # Credential detection & redaction
+│       │       ├── data/local/
+│       │       │   ├── AppDatabase.kt             # Room database, Entities & DAOs (Projects, Files, Tasks, Memory, Chat)
+│       │       │   ├── JarvisRepository.kt        # Unified data access layer
+│       │       │   └── SettingsDataStore.kt       # DataStore preferences (model, voice, locale, update repo)
+│       │       ├── export/
+│       │       │   ├── HtmlPreviewSanitizer.kt    # Sandboxed HTML preview builder
+│       │       │   └── ZipExporter.kt             # Project ZIP & workspace JSON backup + PWA starter kit
+│       │       ├── research/
+│       │       │   └── WebResearchRepository.kt   # Wikipedia, Hacker News & GitHub public search APIs
+│       │       ├── ui/
+│       │       │   ├── JarvisViewModel.kt         # StateFlows, streaming chat/TTS orchestration, update checker
+│       │       │   ├── components/                # GlassHudCard, JarvisOrb, WaveformVisualizer, Dialogs
+│       │       │   ├── screens/                   # Home, Voice, Developer, ProjectsAndFiles, CoreHub
+│       │       │   └── theme/                     # Material 3 dark cyan/navy HUD theme & JetBrains Mono/typography
+│       │       ├── update/
+│       │       │   └── AppUpdateChecker.kt        # GitHub Releases API check, semver/build comparison, APK asset parser
+│       │       └── voice/
+│       │           ├── JarvisVoiceManager.kt      # SpeechRecognizer + multi-utterance TextToSpeech engine
+│       │           └── VoicePipelineUtils.kt      # ReasoningFilter, StreamingSentenceSplitter, SpeakableTextSanitizer
+│       └── test/java/com/example/
+│           ├── AppUpdateCheckerTest.kt            # Slug normalization, semver/build comparison & JSON asset tests
+│           ├── ExampleRobolectricTest.kt          # Firebase/App Check safe init & configuration error tests
+│           ├── ExampleUnitTest.kt                 # Basic JVM unit test
+│           └── VoicePipelineUtilsTest.kt          # Reasoning filter, sentence splitter & script detection tests
+├── build.gradle.kts
+├── gradle/libs.versions.toml                      # Version catalog
+├── debug.keystore.base64                          # Preserved debug signing key for consistent APK updates
+└── settings.gradle.kts
+```
+
+---
+
+## Tech Stack
+
+- **UI:** Jetpack Compose, Material Design 3, Navigation / Adaptive `NavigationBar` + `NavigationRail`, Edge-to-Edge insets
+- **AI & Security:** Firebase AI Logic (`firebase-ai`), Firebase App Check (`firebase-appcheck-debug` in debug builds, `firebase-appcheck-playintegrity`/reCAPTCHA support)
+- **Persistence:** Room SQLite + KSP, Jetpack DataStore Preferences
+- **Networking:** OkHttp, Retrofit, Moshi
+- **Concurrency:** Kotlin Coroutines & StateFlow (`collectAsStateWithLifecycle`)
+- **Permissions:** `INTERNET` (normal) and `RECORD_AUDIO` (runtime-requested on microphone use); uses `Intent.ACTION_VIEW` for release downloads and `FileProvider` for exports (no broad storage permissions)
+
+---
+
+## Phone-Only Setup & GitHub Actions Builds
+
+You can build, install, and update Jarvis Mobile entirely from an Android phone using GitHub and Firebase Console:
+
+### 1. Firebase Configuration (`GOOGLE_SERVICES_JSON`)
+`app/google-services.json` is listed in `.gitignore` so personal Firebase config stays out of public repositories.
+1. Open [Firebase Console](https://console.firebase.google.com/) in Chrome on your phone and create/select a free Spark-plan project with **Firebase AI Logic (Gemini Developer API free tier)** enabled.
+2. Register an Android app with package name **`com.aistudio.jarvismobile.jrv4xk`** and download `google-services.json`.
+3. In your GitHub repository: **Settings → Secrets and variables → Actions → New repository secret**:
+   - Name: `GOOGLE_SERVICES_JSON`
+   - Value: paste the contents of `google-services.json` (raw JSON or base64).
+
+### 2. Build & Download APK via GitHub Actions
+The workflow at `.github/workflows/build-apk.yml` runs automatically on pushes to `main` or manual `workflow_dispatch`:
+- Restores `debug.keystore` from `debug.keystore.base64` (keeps signatures identical across releases so updates install over your existing app without losing Room data).
+- Restores `app/google-services.json` from `secrets.GOOGLE_SERVICES_JSON`.
+- Sets `versionCode` / `BUILD_NUMBER` from `github.run_number` and embeds `GITHUB_REPO` (`owner/repo`) into `BuildConfig`.
+- Runs `:app:testDebugUnitTest` and `:app:assembleDebug`.
+- Uploads `jarvis-mobile-debug.apk` as a workflow artifact and publishes a new release tagged `v1.0-build-<run_number>` in the repository **Releases** tab.
+
+### 3. Register Your Phone's App Check Debug Token
+When running a sideloaded debug APK on your phone:
+1. Open **Jarvis Mobile → Core → System** (or tap **Copy Token** on the App Check error banner) to copy your device's **Debug Token UUID**.
+2. Open **Firebase Console → App Check → Apps → `com.aistudio.jarvismobile.jrv4xk` → Manage debug tokens**, paste the UUID, and save.
+3. (Optional) Add the same token as a GitHub Actions secret named `APPCHECK_DEBUG_TOKEN` so future CI builds include it automatically.
+
+### 4. In-App Updates
+- Builds produced by `.github/workflows/build-apk.yml` automatically know their `GITHUB_REPO` and `BUILD_NUMBER`.
+- On launch (or manually via **Core → System → Check for Updates**), Jarvis checks `https://api.github.com/repos/<owner>/<repo>/releases/latest` (with a fallback to `/releases?per_page=5`).
+- If a newer build or version exists, tap **Update Now** / **Update APK** to download and install the new `jarvis-mobile-debug.apk` over your existing installation.
+- If your GitHub repository is private, tap **Open GitHub Releases in Browser** to download while signed in to GitHub in Chrome.
+
+---
+
+## Building & Testing Locally
+
+> Use `gradle` directly in environments without the Gradle wrapper (`gradlew`).
+
+```bash
+# Run all JVM & Robolectric unit tests
+gradle :app:testDebugUnitTest
+
+# Build the debug APK (output: app/build/outputs/apk/debug/app-debug.apk)
+gradle :app:assembleDebug
+```
