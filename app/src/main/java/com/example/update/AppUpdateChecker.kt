@@ -662,7 +662,7 @@ class AppUpdateChecker(
                 }
                 signingMatch == false -> {
                     blockingReason = "Signing certificate mismatch (installed: ${installedPrefix ?: "unknown"}… vs downloaded: ${downloadedPrefix ?: "unknown"}…)."
-                    remediationHint = "Android blocks in-place updates ('App not installed') when signing keys differ. Ensure both APKs are signed with the same debug.keystore.base64 (your existing app data will NOT be touched)."
+                    remediationHint = "Android cannot change an app's signing identity in place, so this APK can never install over the current app: the system installer only shows 'App not installed'. The fix is a release signed with the key that signed the installed app (DEBUG_KEYSTORE_BASE64 secret or debug.keystore.base64). Moving to a different key needs a one-time reinstall, which this app never performs automatically."
                 }
             }
 
@@ -777,16 +777,22 @@ class AppUpdateChecker(
             }
         }
 
+        /**
+         * SHA-256 digests of the certificate(s) that currently sign [info].
+         *
+         * Update compatibility on Android is decided by the signer that is actually on the APK
+         * today, not by older certificates kept in the key-rotation history. Reading
+         * [SigningInfo.getSigningCertificateHistory] here would report a match between an APK
+         * signed with a rotated old key and an installed app that still carries that old key,
+         * which then fails installation with INSTALL_FAILED_UPDATE_INCOMPATIBLE.
+         */
         @Suppress("DEPRECATION")
         fun extractCertSha256Digests(info: PackageInfo): Set<String> {
             val signatures: Array<Signature>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 val signingInfo = info.signingInfo
                 if (signingInfo != null) {
-                    if (signingInfo.hasMultipleSigners()) {
-                        signingInfo.apkContentsSigners
-                    } else {
-                        signingInfo.signingCertificateHistory
-                    }
+                    runCatching { signingInfo.apkContentsSigners }.getOrNull()
+                        ?: info.signatures
                 } else {
                     info.signatures
                 }

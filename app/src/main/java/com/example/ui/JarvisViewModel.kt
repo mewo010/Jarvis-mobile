@@ -49,6 +49,7 @@ import com.example.voice.VoiceOption
 import com.example.voice.VoiceTurnMetrics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -322,6 +323,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private var taskJob: Job? = null
     private var updateDownloadJob: Job? = null
     private var lastCheckedAvailable: AppUpdateState.UpdateAvailable? = null
+    private var installResultWatchdog: Job? = null
 
     fun isNetworkAvailable(): Boolean {
         val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -1270,6 +1272,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         onUserConfirmationRequired: (android.content.Intent) -> Unit,
         onFallbackActionViewRequired: (File) -> Unit
     ) {
+        installResultWatchdog?.cancel()
         val currentReady = _updateState.value as? AppUpdateState.ReadyToInstall
         val release = currentReady?.release ?: lastCheckedAvailable?.release ?: AppReleaseInfo(
             tagName = "update",
@@ -1322,6 +1325,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                                 installerStatusLabel = "SESSION_COMMITTED"
                             )
                             _updateDiagnostics.value = d
+                            startInstallResultWatchdog(baseDiag, checkedRepo, release, apkFile)
                         }
 
                         is ApkInstallEvent.UserConfirmationRequired -> {
@@ -1334,6 +1338,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         }
 
                         is ApkInstallEvent.Succeeded -> {
+                            installResultWatchdog?.cancel()
                             AppUpdateChecker.cleanupApkFileIfPresent(apkFile)
                             val d = (_updateDiagnostics.value ?: baseDiag).copy(
                                 installerStatusCode = event.statusCode,
@@ -1346,6 +1351,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         }
 
                         is ApkInstallEvent.Cancelled -> {
+                            installResultWatchdog?.cancel()
                             val d = (_updateDiagnostics.value ?: baseDiag).copy(
                                 installerStatusCode = event.statusCode,
                                 installerStatusLabel = "STATUS_FAILURE_ABORTED",
@@ -1363,6 +1369,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         }
 
                         is ApkInstallEvent.Failed -> {
+                            installResultWatchdog?.cancel()
                             val d = (_updateDiagnostics.value ?: baseDiag).copy(
                                 installerStatusCode = event.statusCode,
                                 installerStatusLabel = event.statusLabel,
@@ -1398,6 +1405,39 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /**
+     * Android delivers PackageInstaller failures through the committed session's PendingIntent.
+     * If that broadcast never arrives (process death, vendor installer quirks), the UI would sit on
+     * "Installing" forever with no explanation. This records that limitation explicitly instead of
+     * leaving the user with only Android's "App not installed" toast.
+     */
+    private fun startInstallResultWatchdog(
+        baseDiag: ApkDiagnosticReport,
+        checkedRepo: String,
+        release: AppReleaseInfo,
+        apkFile: File
+    ) {
+        installResultWatchdog?.cancel()
+        installResultWatchdog = viewModelScope.launch {
+            delay(INSTALL_RESULT_TIMEOUT_MS)
+            val state = _updateState.value
+            if (state !is AppUpdateState.Installing) return@launch
+            val d = (_updateDiagnostics.value ?: baseDiag).copy(
+                installerStatusLabel = "NO_RESULT_RECEIVED",
+                installerRawMessage = "No PackageInstaller result broadcast within 5 minutes.",
+                remediationHint = "Android did not report a result to the app. If the system showed 'App not installed', the exact rejection reason is only in Android's installer log (adb logcat | grep PackageInstaller); the APK itself is kept in ${apkFile.parent} for a retry or manual install."
+            )
+            _updateDiagnostics.value = d
+            _updateState.value = AppUpdateState.ReadyToInstall(
+                checkedRepo = checkedRepo,
+                release = release,
+                apkFilePath = apkFile.absolutePath,
+                diagnostics = d
+            )
+            _statusBanner.value = "Android did not report an install result. Diagnostics updated; tap Install Now to retry."
+        }
+    }
+
     fun onFallbackInstallerClosed(apkFile: File, resultCode: Int) {
         val currentDiag = _updateDiagnostics.value ?: ApkDiagnosticReport(apkFileName = apkFile.name)
         val note = "Fallback installer closed (Activity resultCode=$resultCode). Android ACTION_VIEW does not expose exact PackageInstaller failure status codes."
@@ -1416,6 +1456,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun cleanupDownloadedUpdate(showBanner: Boolean = false) {
+        installResultWatchdog?.cancel()
         val deleted = AppUpdateChecker.cleanupPendingApks(getApplication())
         if (_updateState.value is AppUpdateState.ReadyToInstall || _updateState.value is AppUpdateState.Installing) {
             _updateState.value = lastCheckedAvailable ?: AppUpdateState.Idle
@@ -1466,8 +1507,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
+        installResultWatchdog?.cancel()
         apkInstaller.unregisterActiveReceiver()
         liveVoiceClient.release()
         voiceManager.release()
     }
 }
+
+/** How long the app waits for PackageInstaller's result broadcast before explaining the gap. */
+private const val INSTALL_RESULT_TIMEOUT_MS = 5 * 60 * 1000L

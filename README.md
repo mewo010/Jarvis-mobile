@@ -109,7 +109,6 @@
 │           └── VoicePipelineUtilsTest.kt          # Reasoning filter, sentence splitter & script detection tests
 ├── build.gradle.kts
 ├── gradle/libs.versions.toml                      # Version catalog
-├── debug.keystore.base64                          # Preserved debug signing key for consistent APK updates
 └── settings.gradle.kts
 ```
 
@@ -140,7 +139,7 @@ You can build, install, and update Jarvis Mobile entirely from an Android phone 
 
 ### 2. Build & Download APK via GitHub Actions
 The workflow at `.github/workflows/build-apk.yml` runs automatically on pushes to `main` or manual `workflow_dispatch`:
-- Restores `debug.keystore` from `debug.keystore.base64` (keeps signatures identical across releases so updates install over your existing app without losing Room data).
+- Restores the **pinned** `debug.keystore` from the `DEBUG_KEYSTORE_BASE64` secret (or, as a fallback, a committed `debug.keystore.base64`; **neither exists in this repository**, so you must provide one). The build **fails immediately** if no keystore is available: a freshly generated key can never install over your existing app. See [Signing Keystore & "App not installed"](#5-signing-keystore--app-not-installed).
 - Restores `app/google-services.json` from `secrets.GOOGLE_SERVICES_JSON`.
 - Sets `versionCode` / `BUILD_NUMBER` from `github.run_number` and embeds `GITHUB_REPO` (`owner/repo`) into `BuildConfig`.
 - Runs `:app:testDebugUnitTest` and `:app:assembleDebug`.
@@ -153,11 +152,25 @@ When running a sideloaded debug APK on your phone:
 3. (Optional) Add the same token as a GitHub Actions secret named `APPCHECK_DEBUG_TOKEN` so future CI builds include it automatically.
 
 ### 4. In-App Updates & Diagnostics
-- Builds produced by `.github/workflows/build-apk.yml` automatically know their `GITHUB_REPO` and `BUILD_NUMBER` (`versionCode`), restore `debug.keystore` from `debug.keystore.base64` (never silently generating a mismatched key), and verify the APK package ID & signing SHA-256 before publishing.
+- Builds produced by `.github/workflows/build-apk.yml` automatically know their `GITHUB_REPO` and `BUILD_NUMBER` (`versionCode`), sign only with the pinned keystore (never silently generating a new key), and verify the APK package ID, `versionCode` and signing SHA-256 against that keystore before publishing.
 - On launch (or manually via **Core → System → Check for Updates**), Jarvis checks `https://api.github.com/repos/<owner>/<repo>/releases/latest` (with a fallback to `/releases?per_page=5`) and blocks version downgrades.
 - When you tap **Download & Install**, Jarvis streams the APK into `cacheDir/updates/jarvis-update-<tag>.apk.tmp`, verifies complete download byte count, ZIP central directory, `AndroidManifest.xml`, `com.aistudio.jarvismobile.jrv4xk` package ID, `versionCode >= installed`, and **signing certificate match** against the installed app before launching Android's installer.
 - Jarvis prompts **Allow from this source** if needed on Android 8+, commits the update through `android.content.pm.PackageInstaller` (`FileProvider` `ACTION_VIEW` fallback supported), surfaces exact OS failure codes/messages (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`, `STATUS_FAILURE_CONFLICT`, etc.) in **Core → System → Install Diagnostics**, and cleans up the temporary APK once installation succeeds or is cancelled.
 - If your GitHub repository is private, tap **Open GitHub Releases in Browser** to download while signed in to GitHub in Chrome.
+
+### 5. Signing Keystore & "App not installed"
+Android installs an APK over an existing app only when **both are signed by the same key**. Jarvis therefore signs every build with one pinned keystore, and the workflow refuses to build without it:
+- **Required key:** a JKS containing the alias `androiddebugkey` with store and key password `android` (matching `signingConfigs.debugConfig` in `app/build.gradle.kts`).
+- **How to supply it:** base64-encode the JKS and save it as the repository secret **`DEBUG_KEYSTORE_BASE64`** (**Settings → Secrets and variables → Actions → New repository secret**). Committing it as `debug.keystore.base64` also works, but the secret keeps the key out of public history and is preferred.
+- **What the workflow does:** *Restore Pinned Signing Keystore* fails the run with an error if no keystore is found, if the alias/password are wrong, or if the SHA-256 fingerprint cannot be read. *Verify APK Identity & Signing Certificate* fails if the built APK's package ID or `versionCode` is wrong, if it is not v2-signed, or if its certificate differs from the pinned keystore. No release is published on a failed run.
+- **Continuity check:** *Check Signing Identity Continuity With Previous Release* downloads the latest earlier release, blocks a non-increasing `versionCode`, and records whether the signing identity is unchanged or changed in the release notes.
+- **Important:** if the key that signed the app already on your phone is gone, no new APK can update it in place — including one signed by a newly provided keystore. Builds 9–11 minted a fresh key on every run, so phones running those builds are in exactly this situation.
+
+**When the certificate doesn't match:**
+1. In the app, open **Core → System → Install Diagnostics**. It shows the installed app's certificate SHA-256 next to the downloaded APK's. If they differ, re-downloading or retrying will not help — Android will keep returning `INSTALL_FAILED_UPDATE_INCOMPATIBLE` / `STATUS_FAILURE_CONFLICT` ("App not installed").
+2. If the mismatch is **CI-side** (the verification step says the APK certificate differs from the pinned keystore), fix the `DEBUG_KEYSTORE_BASE64` secret — do not publish that build.
+3. If the mismatch means the **installed app was signed with a different key**, the only fix is a **one-time reinstall**: export a workspace backup first (**Core → System → Export Full Workspace Backup**) so nothing is lost, uninstall the app once, then install the new signed APK. Jarvis never uninstalls the app or clears Room, DataStore, projects, memories or conversations automatically.
+4. Once every install comes from the pinned keystore, later builds install in place again and keep all local data.
 
 ---
 

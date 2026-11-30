@@ -222,6 +222,78 @@ class AppUpdateCheckerTest {
     }
 
     @Test
+    fun `reinstalling the same versionCode is allowed but a downgrade is not`() {
+        val matchingCert = "e26941a27368e70a85eefee6e7daa182f41d808a9338b9d439712676bee98323"
+
+        fun identity(installed: Long, downloaded: Long) = AppUpdateChecker.evaluateDownloadedApkIdentity(
+            apkFileName = "jarvis-mobile-debug.apk",
+            apkFileSizeBytes = 25_000_000L,
+            expectedSizeBytes = 25_000_000L,
+            downloadStatusLabel = "HTTP 200 · Complete",
+            installedPackageName = "com.aistudio.jarvismobile.jrv4xk",
+            installedVersionCode = installed,
+            installedVersionName = "1.0-build-$installed",
+            installedCertSha256s = setOf(matchingCert),
+            downloadedPackageName = "com.aistudio.jarvismobile.jrv4xk",
+            downloadedVersionCode = downloaded,
+            downloadedVersionName = "1.0-build-$downloaded",
+            downloadedMinSdk = 24,
+            deviceSdkInt = 35,
+            downloadedCertSha256s = setOf(matchingCert)
+        )
+
+        assertTrue(identity(7L, 7L).isValid)
+        assertFalse(identity(8L, 7L).isValid)
+        assertTrue(identity(8L, 7L).blockingReason!!.contains("Version downgrade blocked"))
+    }
+
+    @Test
+    fun `unavailable certificates are reported as unknown instead of matching`() {
+        val unknownCerts = AppUpdateChecker.evaluateDownloadedApkIdentity(
+            apkFileName = "jarvis-mobile-debug.apk",
+            apkFileSizeBytes = 25_000_000L,
+            expectedSizeBytes = null,
+            downloadStatusLabel = "HTTP 200 · Complete",
+            installedPackageName = "com.aistudio.jarvismobile.jrv4xk",
+            installedVersionCode = 5L,
+            installedVersionName = "1.0-build-5",
+            installedCertSha256s = emptySet(),
+            downloadedPackageName = "com.aistudio.jarvismobile.jrv4xk",
+            downloadedVersionCode = 6L,
+            downloadedVersionName = "1.0-build-6",
+            downloadedMinSdk = 24,
+            deviceSdkInt = 35,
+            downloadedCertSha256s = emptySet()
+        )
+        assertTrue(unknownCerts.isValid)
+        assertNull(unknownCerts.report.signingMatch)
+        assertTrue(unknownCerts.report.validationSummary.contains("deferred"))
+    }
+
+    @Test
+    fun `signing mismatch advice explains that the identity cannot change in place`() {
+        val mismatch = AppUpdateChecker.evaluateDownloadedApkIdentity(
+            apkFileName = "jarvis-mobile-debug.apk",
+            apkFileSizeBytes = 25_000_000L,
+            expectedSizeBytes = null,
+            downloadStatusLabel = "HTTP 200 · Complete",
+            installedPackageName = "com.aistudio.jarvismobile.jrv4xk",
+            installedVersionCode = 5L,
+            installedVersionName = "1.0-build-5",
+            installedCertSha256s = setOf("aaaa"),
+            downloadedPackageName = "com.aistudio.jarvismobile.jrv4xk",
+            downloadedVersionCode = 6L,
+            downloadedVersionName = "1.0-build-6",
+            downloadedMinSdk = 24,
+            deviceSdkInt = 35,
+            downloadedCertSha256s = setOf("bbbb")
+        )
+        assertFalse(mismatch.isValid)
+        assertTrue(mismatch.report.remediationHint.orEmpty().contains("DEBUG_KEYSTORE_BASE64"))
+        assertTrue(mismatch.report.remediationHint.orEmpty().contains("never performs automatically"))
+    }
+
+    @Test
     fun `packageInstaller status mapper produces specific diagnostics`() {
         val sigDiag = ApkPackageInstaller.mapStatusToDiagnostic(
             PackageInstaller.STATUS_FAILURE_CONFLICT,

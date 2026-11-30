@@ -239,7 +239,7 @@ class ApkPackageInstaller(context: Context) {
                         MappedInstallStatus(
                             statusLabel = label,
                             friendlyMessage = "Android blocked updating over the installed app due to a package or signing certificate conflict (${msg.ifBlank { label }}).",
-                            remediationHint = "Ensure GitHub Releases builds use the exact same debug.keystore.base64 signing certificate as the installed app. Never wipe app data automatically."
+                            remediationHint = "INSTALL_FAILED_UPDATE_INCOMPATIBLE means the new APK is signed with a different key than the installed app, and Android cannot change a signing identity in place. Install a release signed with the same keystore that signed the installed app (DEBUG_KEYSTORE_BASE64 secret or debug.keystore.base64). A one-time reinstall is the only alternative and is never done automatically."
                         )
                     }
                 }
