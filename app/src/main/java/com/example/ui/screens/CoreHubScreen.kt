@@ -21,22 +21,24 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.TaskAlt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -78,6 +80,7 @@ import com.example.data.local.TaskStepEntity
 import com.example.data.local.TaskWithSteps
 import com.example.research.ResearchSource
 import com.example.ui.StorageStats
+import com.example.update.AppUpdateState
 import com.example.ui.components.ErrorRetryBanner
 import com.example.ui.components.GlassHudCard
 import com.example.ui.components.HudSectionHeader
@@ -132,6 +135,9 @@ fun CoreHubScreen(
     // System actions
     appCheckDebugToken: String? = null,
     onUpdateAppCheckDebugToken: (String) -> Unit = {},
+    updateState: AppUpdateState = AppUpdateState.Idle,
+    onCheckForUpdates: (String?) -> Unit = {},
+    onToggleAutoCheckUpdates: (Boolean) -> Unit = {},
     onSelectModel: (String) -> Unit,
     onCreatePwaCloudflareKit: () -> Unit,
     onExportBackup: () -> Unit,
@@ -196,10 +202,13 @@ fun CoreHubScreen(
                 storageStats = storageStats,
                 firebaseInitState = firebaseInitState,
                 appCheckDebugToken = appCheckDebugToken,
+                updateState = updateState,
                 isOnline = isOnline,
                 isRecognitionAvailable = isRecognitionAvailable,
                 ttsReady = ttsReady,
                 onUpdateAppCheckDebugToken = onUpdateAppCheckDebugToken,
+                onCheckForUpdates = onCheckForUpdates,
+                onToggleAutoCheckUpdates = onToggleAutoCheckUpdates,
                 onSelectModel = onSelectModel,
                 onCreatePwaCloudflareKit = onCreatePwaCloudflareKit,
                 onExportBackup = onExportBackup
@@ -696,7 +705,7 @@ private fun ResearchTab(
                             modifier = Modifier.weight(1f)
                         )
                         Icon(
-                            Icons.Filled.OpenInNew,
+                            Icons.AutoMirrored.Filled.OpenInNew,
                             contentDescription = "Open source URL",
                             tint = ElectricCyan,
                             modifier = Modifier.size(16.dp)
@@ -720,10 +729,13 @@ private fun SystemDashboardTab(
     storageStats: StorageStats,
     firebaseInitState: com.example.ai.FirebaseInitState,
     appCheckDebugToken: String?,
+    updateState: AppUpdateState,
     isOnline: Boolean,
     isRecognitionAvailable: Boolean,
     ttsReady: Boolean,
     onUpdateAppCheckDebugToken: (String) -> Unit,
+    onCheckForUpdates: (String?) -> Unit,
+    onToggleAutoCheckUpdates: (Boolean) -> Unit,
     onSelectModel: (String) -> Unit,
     onCreatePwaCloudflareKit: () -> Unit,
     onExportBackup: () -> Unit
@@ -731,6 +743,9 @@ private fun SystemDashboardTab(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var customTokenInput by rememberSaveable { mutableStateOf("") }
+    var repoInput by rememberSaveable(preferences.updateRepoSlug) {
+        mutableStateOf(preferences.updateRepoSlug.ifBlank { BuildConfig.GITHUB_REPO })
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -742,6 +757,203 @@ private fun SystemDashboardTab(
                 subtitle = "$0.00 strict free-tier telemetry, model selection & mobile deployment kit",
                 icon = Icons.Filled.Security
             )
+        }
+
+        item {
+            GlassHudCard(borderColor = ElectricCyan) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.SystemUpdate, contentDescription = null, tint = ElectricCyan)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("APP VERSION & UPDATES", style = MaterialTheme.typography.titleMedium)
+                    }
+                    StatusPill(
+                        text = "v${BuildConfig.VERSION_NAME} (#${BuildConfig.BUILD_NUMBER})",
+                        accentColor = ElectricCyan
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = repoInput,
+                    onValueChange = { repoInput = it },
+                    label = { Text("GitHub Repository (owner/repo)") },
+                    placeholder = { Text("username/jarvis-mobile") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("update_repo_input")
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Auto-check on launch",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Switch(
+                        checked = preferences.autoCheckUpdates,
+                        onCheckedChange = onToggleAutoCheckUpdates,
+                        modifier = Modifier.testTag("auto_check_updates_switch")
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Button(
+                    onClick = { onCheckForUpdates(repoInput) },
+                    enabled = updateState !is AppUpdateState.Checking,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ElectricCyan,
+                        contentColor = DeepSpaceBlack
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("check_updates_button")
+                ) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (updateState is AppUpdateState.Checking) "Checking GitHub Releases..." else "Check for Updates")
+                }
+
+                when (updateState) {
+                    is AppUpdateState.Checking -> {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+
+                    is AppUpdateState.UpToDate -> {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        StatusPill(
+                            text = buildString {
+                                append("Up to date (${updateState.checkedRepo})")
+                                updateState.latestTag?.let { append(" · Latest: $it") }
+                            },
+                            accentColor = EmeraldOnline
+                        )
+                    }
+
+                    is AppUpdateState.UpdateAvailable -> {
+                        val release = updateState.release
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = ElevatedNavy,
+                            border = BorderStroke(1.dp, EmeraldOnline.copy(alpha = 0.6f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                StatusPill(
+                                    text = "UPDATE AVAILABLE: ${release.tagName}",
+                                    accentColor = EmeraldOnline
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = release.title,
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                val metaParts = listOfNotNull(
+                                    release.apkFileName,
+                                    release.apkSizeBytes?.let { "${String.format(java.util.Locale.US, "%.1f", it / (1024.0 * 1024.0))} MB" },
+                                    release.publishedAt.takeIf { it.isNotBlank() }
+                                )
+                                if (metaParts.isNotEmpty()) {
+                                    Text(
+                                        text = metaParts.joinToString(" · "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (release.releaseNotes.isNotBlank()) {
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = release.releaseNotes.take(280),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    val downloadUrl = release.apkDownloadUrl ?: release.htmlUrl
+                                    if (downloadUrl.isNotBlank()) {
+                                        Button(
+                                            onClick = {
+                                                try {
+                                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)))
+                                                } catch (_: Exception) {
+                                                    Toast.makeText(context, "Unable to open browser.", Toast.LENGTH_SHORT).show()
+                                                }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = EmeraldOnline,
+                                                contentColor = DeepSpaceBlack
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("download_update_button")
+                                        ) {
+                                            Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Update APK")
+                                        }
+                                    }
+                                    if (release.htmlUrl.isNotBlank()) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                try {
+                                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.htmlUrl)))
+                                                } catch (_: Exception) {
+                                                }
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Release Notes")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    is AppUpdateState.Error -> {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = updateState.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AmberWorking
+                        )
+                        if (!updateState.fallbackReleasesUrl.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    try {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(updateState.fallbackReleasesUrl)))
+                                    } catch (_: Exception) {
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Open GitHub Releases in Browser")
+                            }
+                        }
+                    }
+
+                    AppUpdateState.Idle -> Unit
+                }
+            }
         }
 
         item {
@@ -877,7 +1089,7 @@ private fun SystemDashboardTab(
                                     },
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text("Console")
                                 }

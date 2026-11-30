@@ -54,12 +54,23 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import android.net.Uri
+import android.widget.Toast
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.height
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.TextButton
 import com.example.ai.configureAppCheck
 import com.example.export.ZipExporter
 import com.example.ui.JarvisViewModel
 import com.example.ui.components.SandboxedHtmlPreviewDialog
 import com.example.ui.components.SensitivePromptDialog
 import com.example.ui.components.StatusPill
+import com.example.update.AppUpdateState
 import com.example.ui.screens.CoreHubScreen
 import com.example.ui.screens.DeveloperScreen
 import com.example.ui.screens.HomeScreen
@@ -139,6 +150,7 @@ fun JarvisRootApp(
     val availableVoices by viewModel.availableVoices.collectAsStateWithLifecycle()
     val isRecognitionAvailable by viewModel.isRecognitionAvailable.collectAsStateWithLifecycle()
     val ttsReady by viewModel.ttsReady.collectAsStateWithLifecycle()
+    val lastVoiceMetrics by viewModel.lastVoiceMetrics.collectAsStateWithLifecycle()
 
     val selectedProjectId by viewModel.selectedProjectId.collectAsStateWithLifecycle()
     val latestGeneratedProjectId by viewModel.latestGeneratedProjectId.collectAsStateWithLifecycle()
@@ -153,6 +165,8 @@ fun JarvisRootApp(
     val storageStats by viewModel.storageStats.collectAsStateWithLifecycle()
     val firebaseInitState by viewModel.firebaseInitState.collectAsStateWithLifecycle()
     val appCheckDebugToken by viewModel.appCheckDebugToken.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val showUpdateDialog by viewModel.showUpdateDialog.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -228,6 +242,18 @@ fun JarvisRootApp(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             StatusPill(text = "$0", accentColor = EmeraldOnline)
+                        }
+                    },
+                    actions = {
+                        if (updateState is AppUpdateState.UpdateAvailable) {
+                            StatusPill(
+                                text = "UPDATE",
+                                accentColor = ElectricCyan,
+                                modifier = Modifier
+                                    .padding(end = 12.dp)
+                                    .clickable { viewModel.openUpdateDialog() }
+                                    .testTag("topbar_update_pill")
+                            )
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
@@ -337,6 +363,7 @@ fun JarvisRootApp(
                             ttsReady = ttsReady,
                             availableVoices = availableVoices,
                             preferences = preferences,
+                            lastVoiceMetrics = lastVoiceMetrics,
                             recentMessages = chatMessages,
                             lastError = lastError,
                             isQuotaExceeded = isQuotaExceeded,
@@ -349,7 +376,10 @@ fun JarvisRootApp(
                             onSpeechRateChange = { viewModel.setSpeechRate(it) },
                             onSpeechPitchChange = { viewModel.setSpeechPitch(it) },
                             onPreferredVoiceChange = { viewModel.setPreferredVoice(it) },
-                            onAutoSpeakChange = { viewModel.setAutoSpeak(it) }
+                            onAutoSpeakChange = { viewModel.setAutoSpeak(it) },
+                            onFollowLanguageChange = { viewModel.setFollowSpeechLanguage(it) },
+                            onHandsFreeLoopChange = { viewModel.setHandsFreeVoiceLoop(it) },
+                            onSpeechLocaleChange = { viewModel.setSpeechLocaleTag(it) }
                         )
 
                         PrimaryDestination.DEVELOPER -> DeveloperScreen(
@@ -418,6 +448,9 @@ fun JarvisRootApp(
                             onSaveResearchToProject = { viewModel.saveResearchAsProject() },
                             appCheckDebugToken = appCheckDebugToken,
                             onUpdateAppCheckDebugToken = { viewModel.updateAppCheckDebugToken(it) },
+                            updateState = updateState,
+                            onCheckForUpdates = { viewModel.checkForAppUpdates(it) },
+                            onToggleAutoCheckUpdates = { viewModel.setAutoCheckUpdates(it) },
                             onSelectModel = { viewModel.setSelectedModel(it) },
                             onCreatePwaCloudflareKit = {
                                 viewModel.createPwaCloudflareKitProject()
@@ -446,6 +479,60 @@ fun JarvisRootApp(
             projectName = name,
             htmlContent = html,
             onDismiss = { viewModel.closeHtmlPreview() }
+        )
+    }
+
+    val availableUpdate = updateState as? AppUpdateState.UpdateAvailable
+    if (showUpdateDialog && availableUpdate != null) {
+        val release = availableUpdate.release
+        val targetUrl = release.apkDownloadUrl ?: release.htmlUrl
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissUpdateDialog() },
+            title = { Text("Update Available: ${release.tagName}") },
+            text = {
+                Column {
+                    Text(
+                        text = "Installed: v${availableUpdate.currentVersion} (#${availableUpdate.currentBuild}) → New: ${release.title}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ElectricCyan
+                    )
+                    if (release.releaseNotes.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = release.releaseNotes.take(400),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.dismissUpdateDialog()
+                        if (targetUrl.isNotBlank()) {
+                            try {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
+                            } catch (_: Exception) {
+                                Toast.makeText(context, "Unable to open browser.", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = EmeraldOnline,
+                        contentColor = DeepSpaceBlack
+                    ),
+                    modifier = Modifier.testTag("dialog_update_now_button")
+                ) {
+                    Icon(Icons.Filled.Download, contentDescription = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Update Now")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissUpdateDialog() }) {
+                    Text("Later")
+                }
+            }
         )
     }
 }

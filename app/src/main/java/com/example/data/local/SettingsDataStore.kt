@@ -18,7 +18,12 @@ data class JarvisPreferences(
     val speechRate: Float = 1.0f,
     val speechPitch: Float = 0.95f,
     val preferredVoiceName: String = "",
-    val autoSpeakInVoiceMode: Boolean = true
+    val autoSpeakInVoiceMode: Boolean = true,
+    val followSpeechLanguage: Boolean = true,
+    val handsFreeVoiceLoop: Boolean = false,
+    val speechLocaleTag: String = "",
+    val updateRepoSlug: String = "",
+    val autoCheckUpdates: Boolean = true
 )
 
 class SettingsDataStore(private val context: Context) {
@@ -28,6 +33,11 @@ class SettingsDataStore(private val context: Context) {
         val SPEECH_PITCH = floatPreferencesKey("speech_pitch")
         val PREFERRED_VOICE = stringPreferencesKey("preferred_voice_name")
         val AUTO_SPEAK = booleanPreferencesKey("auto_speak_voice_mode")
+        val FOLLOW_SPEECH_LANGUAGE = booleanPreferencesKey("follow_speech_language")
+        val HANDS_FREE_VOICE_LOOP = booleanPreferencesKey("hands_free_voice_loop")
+        val SPEECH_LOCALE_TAG = stringPreferencesKey("speech_locale_tag")
+        val UPDATE_REPO_SLUG = stringPreferencesKey("update_repo_slug")
+        val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
     }
 
     val preferencesFlow: Flow<JarvisPreferences> = context.jarvisDataStore.data.map { prefs ->
@@ -36,7 +46,12 @@ class SettingsDataStore(private val context: Context) {
             speechRate = prefs[Keys.SPEECH_RATE] ?: 1.0f,
             speechPitch = prefs[Keys.SPEECH_PITCH] ?: 0.95f,
             preferredVoiceName = prefs[Keys.PREFERRED_VOICE] ?: "",
-            autoSpeakInVoiceMode = prefs[Keys.AUTO_SPEAK] ?: true
+            autoSpeakInVoiceMode = prefs[Keys.AUTO_SPEAK] ?: true,
+            followSpeechLanguage = prefs[Keys.FOLLOW_SPEECH_LANGUAGE] ?: true,
+            handsFreeVoiceLoop = prefs[Keys.HANDS_FREE_VOICE_LOOP] ?: false,
+            speechLocaleTag = prefs[Keys.SPEECH_LOCALE_TAG] ?: "",
+            updateRepoSlug = prefs[Keys.UPDATE_REPO_SLUG] ?: "",
+            autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true
         )
     }
 
@@ -58,5 +73,25 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setAutoSpeak(enabled: Boolean) {
         context.jarvisDataStore.edit { it[Keys.AUTO_SPEAK] = enabled }
+    }
+
+    suspend fun setFollowSpeechLanguage(enabled: Boolean) {
+        context.jarvisDataStore.edit { it[Keys.FOLLOW_SPEECH_LANGUAGE] = enabled }
+    }
+
+    suspend fun setHandsFreeVoiceLoop(enabled: Boolean) {
+        context.jarvisDataStore.edit { it[Keys.HANDS_FREE_VOICE_LOOP] = enabled }
+    }
+
+    suspend fun setSpeechLocaleTag(localeTag: String) {
+        context.jarvisDataStore.edit { it[Keys.SPEECH_LOCALE_TAG] = localeTag.trim() }
+    }
+
+    suspend fun setUpdateRepoSlug(repoSlug: String) {
+        context.jarvisDataStore.edit { it[Keys.UPDATE_REPO_SLUG] = repoSlug.trim() }
+    }
+
+    suspend fun setAutoCheckUpdates(enabled: Boolean) {
+        context.jarvisDataStore.edit { it[Keys.AUTO_CHECK_UPDATES] = enabled }
     }
 }

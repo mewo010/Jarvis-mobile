@@ -18,21 +18,24 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -70,7 +73,21 @@ import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.ElevatedNavy
 import com.example.ui.theme.EmeraldOnline
 import com.example.voice.VoiceOption
+import com.example.voice.VoiceTurnMetrics
 import java.util.Locale
+
+private val SPEECH_LOCALE_PRESETS = listOf(
+    "" to "Auto",
+    "en-GB" to "English UK",
+    "en-US" to "English US",
+    "he-IL" to "עברית",
+    "ar-SA" to "العربية",
+    "es-ES" to "Español",
+    "fr-FR" to "Français",
+    "de-DE" to "Deutsch",
+    "tr-TR" to "Türkçe",
+    "ja-JP" to "日本語"
+)
 
 @Composable
 fun VoiceScreen(
@@ -85,6 +102,7 @@ fun VoiceScreen(
     ttsReady: Boolean,
     availableVoices: List<VoiceOption>,
     preferences: JarvisPreferences,
+    lastVoiceMetrics: VoiceTurnMetrics?,
     recentMessages: List<ChatMessageEntity>,
     lastError: String?,
     isQuotaExceeded: Boolean,
@@ -98,6 +116,9 @@ fun VoiceScreen(
     onSpeechPitchChange: (Float) -> Unit,
     onPreferredVoiceChange: (String) -> Unit,
     onAutoSpeakChange: (Boolean) -> Unit,
+    onFollowLanguageChange: (Boolean) -> Unit,
+    onHandsFreeLoopChange: (Boolean) -> Unit,
+    onSpeechLocaleChange: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -143,7 +164,7 @@ fun VoiceScreen(
         item {
             HudSectionHeader(
                 title = "VOICE INTERFACE",
-                subtitle = "Device STT → Gemini Free Tier → Device TTS",
+                subtitle = "Streaming STT → Gemini → Sentence-by-Sentence TTS",
                 icon = Icons.Filled.GraphicEq
             )
         }
@@ -220,7 +241,7 @@ fun VoiceScreen(
                                     .height(52.dp)
                                     .testTag("interrupt_speech_button")
                             ) {
-                                Icon(Icons.Filled.VolumeOff, contentDescription = null)
+                                Icon(Icons.AutoMirrored.Filled.VolumeOff, contentDescription = null)
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Interrupt")
                             }
@@ -230,14 +251,32 @@ fun VoiceScreen(
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = when {
+                            isListening && preferences.handsFreeVoiceLoop ->
+                                "Hands-free loop active — speak clearly into your microphone."
                             isListening -> "Listening... Speak clearly into your phone microphone."
-                            isThinking -> "Processing response with ${preferences.selectedModelId}..."
-                            isSpeaking -> "JARVIS is speaking. Tap Interrupt anytime."
+                            isThinking -> "Streaming response with ${preferences.selectedModelId}... Tap Mic to interrupt."
+                            isSpeaking -> "JARVIS is speaking. Tap Mic to barge in or Interrupt."
                             else -> "Tap the microphone to start a voice turn."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+
+                    if (lastVoiceMetrics != null) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        val speakPart = lastVoiceMetrics.speakStartSeconds?.let {
+                            " · First audio: ${String.format(Locale.US, "%.2fs", it)}"
+                        }.orEmpty()
+                        val thoughtPart = if (lastVoiceMetrics.hiddenThoughtChars > 0) {
+                            " · Filtered ${lastVoiceMetrics.hiddenThoughtChars}c"
+                        } else {
+                            ""
+                        }
+                        StatusPill(
+                            text = "First word: ${String.format(Locale.US, "%.2fs", lastVoiceMetrics.firstWordSeconds)}$speakPart · Total: ${String.format(Locale.US, "%.2fs", lastVoiceMetrics.totalThinkSeconds)}$thoughtPart",
+                            accentColor = ElectricCyan
+                        )
+                    }
                 }
             }
         }
@@ -322,7 +361,7 @@ fun VoiceScreen(
             }
         }
 
-        // Voice Personality & Speed Settings
+        // Voice Personality, Multilingual & Pipeline Settings
         item {
             GlassHudCard {
                 Row(
@@ -333,14 +372,77 @@ fun VoiceScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Filled.RecordVoiceOver, contentDescription = null, tint = ElectricCyan)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Voice Synthesis Settings", style = MaterialTheme.typography.titleMedium)
+                        Text("Auto-Speak Replies", style = MaterialTheme.typography.titleMedium)
                     }
                     Switch(
                         checked = preferences.autoSpeakInVoiceMode,
-                        onCheckedChange = onAutoSpeakChange
+                        onCheckedChange = onAutoSpeakChange,
+                        modifier = Modifier.testTag("auto_speak_switch")
                     )
                 }
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Auto-Follow Reply Language", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Switch TTS voice when replies use another script",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = preferences.followSpeechLanguage,
+                        onCheckedChange = onFollowLanguageChange,
+                        modifier = Modifier.testTag("follow_language_switch")
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Hands-Free Voice Loop", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Automatically listen again after JARVIS finishes speaking",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = preferences.handsFreeVoiceLoop,
+                        onCheckedChange = onHandsFreeLoopChange,
+                        modifier = Modifier.testTag("hands_free_switch")
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "Microphone Speech Language",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ElectricCyan
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(SPEECH_LOCALE_PRESETS, key = { it.first }) { (tag, label) ->
+                        FilterChip(
+                            selected = preferences.speechLocaleTag == tag,
+                            onClick = { onSpeechLocaleChange(tag) },
+                            label = { Text(label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = ElectricCyan.copy(alpha = 0.22f),
+                                selectedLabelColor = ElectricCyan
+                            )
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
                 OutlinedButton(
                     onClick = { showVoicePicker = true },
                     modifier = Modifier
@@ -403,7 +505,7 @@ fun VoiceScreen(
             title = { Text("Select Installed Device Voice") },
             text = {
                 if (availableVoices.isEmpty()) {
-                    Text("No English TTS voices detected yet. Using system default voice.")
+                    Text("No TTS voices detected yet. Using system default voice.")
                 } else {
                     LazyColumn(modifier = Modifier.height(280.dp)) {
                         items(availableVoices, key = { it.name }) { option ->

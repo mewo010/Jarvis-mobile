@@ -3,6 +3,8 @@ package com.example.voice
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -21,13 +23,20 @@ private const val TAG = "JarvisVoiceManager"
 data class VoiceOption(
     val name: String,
     val label: String,
-    val isBritish: Boolean
+    val isBritish: Boolean,
+    val localeTag: String = "en-GB"
 )
 
 class JarvisVoiceManager(private val context: Context) {
     private var speechRecognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var onFinalTranscript: ((String) -> Unit)? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val ttsQueueLock = Any()
+    private val pendingUtteranceIds = mutableSetOf<String>()
+    private var streamExpectingMoreSentences = false
+    private var onPlaybackBatchFinished: (() -> Unit)? = null
 
     private val _isRecognitionAvailable = MutableStateFlow(SpeechRecognizer.isRecognitionAvailable(context))
     val isRecognitionAvailable: StateFlow<Boolean> = _isRecognitionAvailable.asStateFlow()
@@ -69,27 +78,45 @@ class JarvisVoiceManager(private val context: Context) {
                         engine.setLanguage(Locale.US)
                     }
                     val voices = engine.voices.orEmpty()
-                        .filter { it.locale.language.equals("en", ignoreCase = true) }
                         .sortedWith(
-                            compareByDescending<Voice> { it.locale.country.equals("GB", ignoreCase = true) }
+                            compareByDescending<Voice> {
+                                it.locale.language.equals("en", ignoreCase = true) &&
+                                    it.locale.country.equals("GB", ignoreCase = true)
+                            }
+                                .thenByDescending { it.locale.language.equals("en", ignoreCase = true) }
                                 .thenBy { it.isNetworkConnectionRequired }
+                                .thenBy { it.locale.language }
                                 .thenBy { it.name }
                         )
                     cachedVoices = voices
-                    _availableVoices.value = voices.take(20).map { voice ->
-                        val isUk = voice.locale.country.equals("GB", ignoreCase = true)
-                        val region = if (isUk) "UK (British)" else voice.locale.displayCountry.ifBlank { voice.locale.language }
+                    _availableVoices.value = voices.take(40).map { voice ->
+                        val isUk = voice.locale.language.equals("en", ignoreCase = true) &&
+                            voice.locale.country.equals("GB", ignoreCase = true)
+                        val isEn = voice.locale.language.equals("en", ignoreCase = true)
+                        val region = when {
+                            isUk -> "UK (British)"
+                            isEn -> voice.locale.displayCountry.ifBlank { "English" }
+                            else -> "${voice.locale.displayLanguage.ifBlank { voice.locale.language }} (${voice.locale.toLanguageTag()})"
+                        }
                         val offlineTag = if (!voice.isNetworkConnectionRequired) "On-Device" else "Network"
                         VoiceOption(
                             name = voice.name,
                             label = "$region · ${voice.name.substringAfterLast("-").take(16)} ($offlineTag)",
-                            isBritish = isUk
+                            isBritish = isUk,
+                            localeTag = voice.locale.toLanguageTag()
                         )
                     }
 
                     // Prefer British voice automatically if available
-                    voices.firstOrNull { it.locale.country.equals("GB", ignoreCase = true) && !it.isNetworkConnectionRequired }
-                        ?: voices.firstOrNull { it.locale.country.equals("GB", ignoreCase = true) }
+                    voices.firstOrNull {
+                        it.locale.language.equals("en", ignoreCase = true) &&
+                            it.locale.country.equals("GB", ignoreCase = true) &&
+                            !it.isNetworkConnectionRequired
+                    }
+                        ?: voices.firstOrNull {
+                            it.locale.language.equals("en", ignoreCase = true) &&
+                                it.locale.country.equals("GB", ignoreCase = true)
+                        }
                         ?.let { engine.voice = it }
 
                     engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -98,16 +125,20 @@ class JarvisVoiceManager(private val context: Context) {
                         }
 
                         override fun onDone(utteranceId: String?) {
-                            _isSpeaking.value = false
+                            handleUtteranceEnded(utteranceId)
                         }
 
                         @Deprecated("Deprecated in Java")
                         override fun onError(utteranceId: String?) {
-                            _isSpeaking.value = false
+                            handleUtteranceEnded(utteranceId)
                         }
 
                         override fun onError(utteranceId: String?, errorCode: Int) {
-                            _isSpeaking.value = false
+                            handleUtteranceEnded(utteranceId)
+                        }
+
+                        override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                            handleUtteranceEnded(utteranceId)
                         }
                     })
                     _ttsReady.value = true
@@ -121,7 +152,29 @@ class JarvisVoiceManager(private val context: Context) {
         }
     }
 
-    fun startListening(onResult: (String) -> Unit) {
+    private fun handleUtteranceEnded(utteranceId: String?) {
+        val callbackToRun: (() -> Unit)? = synchronized(ttsQueueLock) {
+            if (utteranceId != null) {
+                pendingUtteranceIds.remove(utteranceId)
+            }
+            if (pendingUtteranceIds.isEmpty() && !streamExpectingMoreSentences) {
+                _isSpeaking.value = false
+                val cb = onPlaybackBatchFinished
+                onPlaybackBatchFinished = null
+                cb
+            } else {
+                null
+            }
+        }
+        if (callbackToRun != null) {
+            mainHandler.post { callbackToRun.invoke() }
+        }
+    }
+
+    fun startListening(
+        speechLocaleTag: String = "",
+        onResult: (String) -> Unit
+    ) {
         _voiceError.value = null
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
             _isRecognitionAvailable.value = false
@@ -129,10 +182,12 @@ class JarvisVoiceManager(private val context: Context) {
             return
         }
 
-        // Interrupt TTS before listening so JARVIS does not hear itself
+        // Barge-in: interrupt any active TTS before opening microphone
         stopSpeaking()
         onFinalTranscript = onResult
         _partialTranscript.value = ""
+
+        val effectiveLocaleTag = speechLocaleTag.trim().ifBlank { Locale.getDefault().toLanguageTag() }
 
         try {
             speechRecognizer?.destroy()
@@ -170,10 +225,10 @@ class JarvisVoiceManager(private val context: Context) {
                         val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         val best = matches?.firstOrNull().orEmpty().trim()
                         _partialTranscript.value = best
-                        if (best.isNotEmpty()) {
+                        if (best.length >= 2) {
                             onFinalTranscript?.invoke(best)
                         } else {
-                            _voiceError.value = "I didn't catch that. Please try speaking again."
+                            _voiceError.value = "No clear speech detected. Please speak a bit longer and try again."
                         }
                     }
 
@@ -193,7 +248,8 @@ class JarvisVoiceManager(private val context: Context) {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, effectiveLocaleTag)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, effectiveLocaleTag)
             }
             speechRecognizer?.startListening(intent)
         } catch (e: Exception) {
@@ -212,53 +268,191 @@ class JarvisVoiceManager(private val context: Context) {
         _rmsLevel.value = 0f
     }
 
+    fun beginStreamingSpeech(onAllFinished: (() -> Unit)? = null) {
+        synchronized(ttsQueueLock) {
+            pendingUtteranceIds.clear()
+            streamExpectingMoreSentences = true
+            onPlaybackBatchFinished = onAllFinished
+        }
+    }
+
+    fun speakStreamingSentence(
+        sentence: String,
+        isFirstSentence: Boolean,
+        rate: Float = 1.0f,
+        pitch: Float = 0.95f,
+        preferredVoiceName: String = "",
+        followSpeechLanguage: Boolean = true
+    ): Boolean {
+        val engine = tts ?: return false
+        if (!_ttsReady.value) return false
+
+        val cleaned = SpeakableTextSanitizer.sanitize(sentence)
+        if (cleaned.isBlank()) return false
+
+        applyVoiceAndTuning(
+            engine = engine,
+            text = cleaned,
+            rate = rate,
+            pitch = pitch,
+            preferredVoiceName = preferredVoiceName,
+            followSpeechLanguage = followSpeechLanguage
+        )
+
+        val chunks = cleaned.chunked(3200)
+        var queuedAny = false
+        chunks.forEachIndexed { idx, chunk ->
+            val mode = if (isFirstSentence && idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            val utteranceId = UUID.randomUUID().toString()
+            synchronized(ttsQueueLock) {
+                pendingUtteranceIds.add(utteranceId)
+                _isSpeaking.value = true
+            }
+            val result = engine.speak(chunk, mode, null, utteranceId)
+            if (result == TextToSpeech.ERROR) {
+                synchronized(ttsQueueLock) {
+                    pendingUtteranceIds.remove(utteranceId)
+                    if (pendingUtteranceIds.isEmpty() && !streamExpectingMoreSentences) {
+                        _isSpeaking.value = false
+                    }
+                }
+            } else {
+                queuedAny = true
+            }
+        }
+        return queuedAny
+    }
+
+    fun finishStreamingSpeech(triggerCompletionIfIdle: Boolean = true) {
+        val callbackToRun: (() -> Unit)? = synchronized(ttsQueueLock) {
+            streamExpectingMoreSentences = false
+            if (pendingUtteranceIds.isEmpty()) {
+                _isSpeaking.value = false
+                val cb = if (triggerCompletionIfIdle) onPlaybackBatchFinished else null
+                onPlaybackBatchFinished = null
+                cb
+            } else {
+                if (!triggerCompletionIfIdle) {
+                    onPlaybackBatchFinished = null
+                }
+                null
+            }
+        }
+        if (callbackToRun != null) {
+            mainHandler.post { callbackToRun.invoke() }
+        }
+    }
+
     fun speak(
         text: String,
         rate: Float = 1.0f,
         pitch: Float = 0.95f,
-        preferredVoiceName: String = ""
+        preferredVoiceName: String = "",
+        followSpeechLanguage: Boolean = true
     ) {
         val engine = tts ?: return
         if (!_ttsReady.value) return
 
-        val cleaned = cleanTextForSpeech(text)
+        val cleaned = SpeakableTextSanitizer.sanitize(text)
         if (cleaned.isBlank()) return
 
-        if (preferredVoiceName.isNotBlank()) {
+        val splitter = StreamingSentenceSplitter()
+        val sentences = splitter.feed(cleaned).toMutableList()
+        val tail = splitter.flush()
+        if (tail.isNotEmpty()) {
+            sentences.add(tail)
+        }
+        if (sentences.isEmpty()) return
+
+        synchronized(ttsQueueLock) {
+            pendingUtteranceIds.clear()
+            streamExpectingMoreSentences = false
+            onPlaybackBatchFinished = null
+        }
+
+        sentences.forEachIndexed { idx, sentence ->
+            applyVoiceAndTuning(
+                engine = engine,
+                text = sentence,
+                rate = rate,
+                pitch = pitch,
+                preferredVoiceName = preferredVoiceName,
+                followSpeechLanguage = followSpeechLanguage
+            )
+            sentence.chunked(3200).forEachIndexed { chunkIdx, chunk ->
+                val mode = if (idx == 0 && chunkIdx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                val utteranceId = UUID.randomUUID().toString()
+                synchronized(ttsQueueLock) {
+                    pendingUtteranceIds.add(utteranceId)
+                    _isSpeaking.value = true
+                }
+                val result = engine.speak(chunk, mode, null, utteranceId)
+                if (result == TextToSpeech.ERROR) {
+                    synchronized(ttsQueueLock) {
+                        pendingUtteranceIds.remove(utteranceId)
+                        if (pendingUtteranceIds.isEmpty()) {
+                            _isSpeaking.value = false
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyVoiceAndTuning(
+        engine: TextToSpeech,
+        text: String,
+        rate: Float,
+        pitch: Float,
+        preferredVoiceName: String,
+        followSpeechLanguage: Boolean
+    ) {
+        val scriptHint = if (followSpeechLanguage) {
+            SpeakableTextSanitizer.detectScriptLanguageHint(text)
+        } else {
+            null
+        }
+
+        if (scriptHint != null) {
+            val matchingVoice = cachedVoices.firstOrNull {
+                it.locale.language.equals(scriptHint, ignoreCase = true) && !it.isNetworkConnectionRequired
+            } ?: cachedVoices.firstOrNull {
+                it.locale.language.equals(scriptHint, ignoreCase = true)
+            }
+
+            if (matchingVoice != null) {
+                engine.voice = matchingVoice
+            } else {
+                val res = engine.setLanguage(Locale.forLanguageTag(scriptHint))
+                if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    _voiceError.value = "No TTS voice data installed for '$scriptHint'. Install a speech pack in Android TTS settings if needed."
+                }
+            }
+        } else if (preferredVoiceName.isNotBlank()) {
             cachedVoices.firstOrNull { it.name == preferredVoiceName }?.let {
                 engine.voice = it
             }
         }
+
         engine.setSpeechRate(rate.coerceIn(0.5f, 1.8f))
         engine.setPitch(pitch.coerceIn(0.6f, 1.4f))
-
-        // Chunk long responses to stay below TTS max length
-        val chunks = cleaned.chunked(3200)
-        chunks.forEachIndexed { idx, chunk ->
-            val mode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-            engine.speak(chunk, mode, null, UUID.randomUUID().toString())
-        }
-        _isSpeaking.value = true
     }
 
     fun stopSpeaking() {
+        synchronized(ttsQueueLock) {
+            pendingUtteranceIds.clear()
+            streamExpectingMoreSentences = false
+            onPlaybackBatchFinished = null
+            _isSpeaking.value = false
+        }
         try {
             tts?.stop()
         } catch (_: Exception) {
         }
-        _isSpeaking.value = false
     }
 
     fun clearError() {
         _voiceError.value = null
-    }
-
-    private fun cleanTextForSpeech(raw: String): String {
-        return raw
-            .replace(Regex("""```[\s\S]*?```"""), " Code block available on screen. ")
-            .replace(Regex("""[`*_#>|]"""), " ")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
     }
 
     private fun mapSpeechError(code: Int): String = when (code) {
@@ -273,9 +467,9 @@ class JarvisVoiceManager(private val context: Context) {
     }
 
     fun release() {
+        stopSpeaking()
         try {
             speechRecognizer?.destroy()
-            tts?.stop()
             tts?.shutdown()
         } catch (_: Exception) {
         }

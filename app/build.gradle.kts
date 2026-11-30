@@ -16,12 +16,16 @@ android {
     applicationId = "com.aistudio.jarvismobile.jrv4xk"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    val ciBuildNumber = (System.getenv("GITHUB_RUN_NUMBER") ?: "").trim().toIntOrNull()?.coerceAtLeast(1) ?: 1
+    val ciGithubRepo = (System.getenv("GITHUB_REPOSITORY") ?: "").trim().replace("\"", "")
+    versionCode = ciBuildNumber
+    versionName = if (ciBuildNumber > 1) "1.0-build-$ciBuildNumber" else "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     val ciDebugToken = (System.getenv("APPCHECK_DEBUG_TOKEN") ?: "").trim().replace("\"", "")
     buildConfigField("String", "APPCHECK_DEBUG_TOKEN", "\"$ciDebugToken\"")
+    buildConfigField("String", "GITHUB_REPO", "\"$ciGithubRepo\"")
+    buildConfigField("int", "BUILD_NUMBER", "$ciBuildNumber")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,

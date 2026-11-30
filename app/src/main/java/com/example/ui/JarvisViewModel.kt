@@ -25,10 +25,16 @@ import com.example.data.local.TaskWithSteps
 import com.example.export.ExportResult
 import com.example.export.HtmlPreviewSanitizer
 import com.example.export.ZipExporter
+import com.example.BuildConfig
 import com.example.research.ResearchSource
 import com.example.research.WebResearchRepository
+import com.example.update.AppUpdateChecker
+import com.example.update.AppUpdateState
 import com.example.voice.JarvisVoiceManager
+import com.example.voice.ReasoningFilter
+import com.example.voice.StreamingSentenceSplitter
 import com.example.voice.VoiceOption
+import com.example.voice.VoiceTurnMetrics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
@@ -68,12 +74,26 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     )
     private val aiRepository = AiRepository(application.applicationContext)
     private val researchRepository = WebResearchRepository()
+    private val updateChecker = AppUpdateChecker()
     val voiceManager = JarvisVoiceManager(application)
     val firebaseInitState: StateFlow<com.example.ai.FirebaseInitState> = com.example.ai.FirebaseBootstrap.state
     val appCheckDebugToken: StateFlow<String?> = com.example.ai.AppCheckState.debugToken
 
     init {
         com.example.ai.getAppCheckDebugToken(application)
+        viewModelScope.launch {
+            val prefs = repository.preferences.first()
+            val effectiveRepo = prefs.updateRepoSlug.ifBlank { BuildConfig.GITHUB_REPO }
+            if (prefs.autoCheckUpdates && effectiveRepo.isNotBlank() && isNetworkAvailable()) {
+                val state = updateChecker.checkForUpdate(effectiveRepo)
+                if (state !is AppUpdateState.Error) {
+                    _updateState.value = state
+                    if (state is AppUpdateState.UpdateAvailable) {
+                        _showUpdateDialog.value = true
+                    }
+                }
+            }
+        }
     }
 
     val chatMessages: StateFlow<List<ChatMessageEntity>> = repository.chatMessages
@@ -102,6 +122,15 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     val availableVoices: StateFlow<List<VoiceOption>> = voiceManager.availableVoices
     val isRecognitionAvailable: StateFlow<Boolean> = voiceManager.isRecognitionAvailable
     val ttsReady: StateFlow<Boolean> = voiceManager.ttsReady
+
+    private val _lastVoiceMetrics = MutableStateFlow<VoiceTurnMetrics?>(null)
+    val lastVoiceMetrics: StateFlow<VoiceTurnMetrics?> = _lastVoiceMetrics.asStateFlow()
+
+    private val _updateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
+    val updateState: StateFlow<AppUpdateState> = _updateState.asStateFlow()
+
+    private val _showUpdateDialog = MutableStateFlow(false)
+    val showUpdateDialog: StateFlow<Boolean> = _showUpdateDialog.asStateFlow()
 
     private val _isThinking = MutableStateFlow(false)
     val isThinking: StateFlow<Boolean> = _isThinking.asStateFlow()
@@ -256,6 +285,44 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 )
             )
 
+            val shouldStreamSpeak = speakReply && prefs.autoSpeakInVoiceMode
+            val reasoningFilter = ReasoningFilter()
+            val sentenceSplitter = StreamingSentenceSplitter()
+            val turnStartNanos = System.nanoTime()
+            var firstWordSeconds: Double? = null
+            var speakStartSeconds: Double? = null
+            var spokenAnySentence = false
+
+            if (shouldStreamSpeak) {
+                voiceManager.beginStreamingSpeech(
+                    onAllFinished = if (prefs.handsFreeVoiceLoop) {
+                        {
+                            if (!_isThinking.value && !_isWorking.value && preferences.value.handsFreeVoiceLoop) {
+                                startVoiceConversation()
+                            }
+                        }
+                    } else {
+                        null
+                    }
+                )
+            }
+
+            fun enqueueSpeakableSentence(sentence: String) {
+                if (!shouldStreamSpeak || sentence.isBlank()) return
+                val didSpeak = voiceManager.speakStreamingSentence(
+                    sentence = sentence,
+                    isFirstSentence = !spokenAnySentence,
+                    rate = prefs.speechRate,
+                    pitch = prefs.speechPitch,
+                    preferredVoiceName = prefs.preferredVoiceName,
+                    followSpeechLanguage = prefs.followSpeechLanguage
+                )
+                if (didSpeak && !spokenAnySentence) {
+                    spokenAnySentence = true
+                    speakStartSeconds = (System.nanoTime() - turnStartNanos) / 1_000_000_000.0
+                }
+            }
+
             val buffer = StringBuilder()
             try {
                 aiRepository.streamChatReply(
@@ -264,20 +331,44 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     memories = enabledMemories,
                     modelId = prefs.selectedModelId,
                     forceRefreshAppCheck = forceRefreshAppCheck
-                ).collect { chunk ->
-                    buffer.append(chunk)
-                    repository.updateChatMessage(
-                        ChatMessageEntity(
-                            id = modelMsgId,
-                            role = "model",
-                            content = buffer.toString(),
-                            modelUsed = prefs.selectedModelId,
-                            timestamp = modelTs
+                ).collect { rawChunk ->
+                    val visibleChunk = reasoningFilter.feed(rawChunk)
+                    if (visibleChunk.isNotEmpty()) {
+                        if (firstWordSeconds == null) {
+                            firstWordSeconds = (System.nanoTime() - turnStartNanos) / 1_000_000_000.0
+                        }
+                        buffer.append(visibleChunk)
+                        repository.updateChatMessage(
+                            ChatMessageEntity(
+                                id = modelMsgId,
+                                role = "model",
+                                content = buffer.toString(),
+                                modelUsed = prefs.selectedModelId,
+                                timestamp = modelTs
+                            )
                         )
-                    )
+                        if (shouldStreamSpeak) {
+                            sentenceSplitter.feed(visibleChunk).forEach { sentence ->
+                                enqueueSpeakableSentence(sentence)
+                            }
+                        }
+                    }
                 }
 
-                val finalReply = buffer.toString().ifBlank {
+                val flushedVisible = reasoningFilter.flush()
+                if (flushedVisible.isNotEmpty()) {
+                    if (firstWordSeconds == null) {
+                        firstWordSeconds = (System.nanoTime() - turnStartNanos) / 1_000_000_000.0
+                    }
+                    buffer.append(flushedVisible)
+                    if (shouldStreamSpeak) {
+                        sentenceSplitter.feed(flushedVisible).forEach { sentence ->
+                            enqueueSpeakableSentence(sentence)
+                        }
+                    }
+                }
+
+                val finalReply = buffer.toString().trim().ifBlank {
                     "I received an empty response. Please try phrasing your request again."
                 }
                 repository.updateChatMessage(
@@ -289,15 +380,30 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         timestamp = modelTs
                     )
                 )
-                if (speakReply && prefs.autoSpeakInVoiceMode) {
-                    voiceManager.speak(
-                        text = finalReply,
-                        rate = prefs.speechRate,
-                        pitch = prefs.speechPitch,
-                        preferredVoiceName = prefs.preferredVoiceName
+
+                if (shouldStreamSpeak) {
+                    val tailSentence = sentenceSplitter.flush()
+                    if (tailSentence.isNotEmpty()) {
+                        enqueueSpeakableSentence(tailSentence)
+                    } else if (!spokenAnySentence && buffer.isBlank()) {
+                        enqueueSpeakableSentence(finalReply)
+                    }
+                    voiceManager.finishStreamingSpeech(triggerCompletionIfIdle = spokenAnySentence)
+                }
+
+                if (speakReply) {
+                    val totalSeconds = (System.nanoTime() - turnStartNanos) / 1_000_000_000.0
+                    _lastVoiceMetrics.value = VoiceTurnMetrics(
+                        modelId = prefs.selectedModelId,
+                        firstWordSeconds = firstWordSeconds ?: totalSeconds,
+                        totalThinkSeconds = totalSeconds,
+                        speakStartSeconds = speakStartSeconds,
+                        responseChars = finalReply.length,
+                        hiddenThoughtChars = reasoningFilter.hiddenChars
                     )
                 }
             } catch (e: TimeoutCancellationException) {
+                if (shouldStreamSpeak) voiceManager.stopSpeaking()
                 val err = aiRepository.classifyException(e)
                 _lastError.value = err.message
                 _lastQuotaExceeded.value = err.isQuotaExceeded
@@ -317,6 +423,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 )
             } catch (e: CancellationException) {
+                if (shouldStreamSpeak) voiceManager.stopSpeaking()
                 if (buffer.isBlank()) {
                     repository.updateChatMessage(
                         ChatMessageEntity(
@@ -331,6 +438,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 throw e
             } catch (e: Exception) {
+                if (shouldStreamSpeak) voiceManager.stopSpeaking()
                 val err = aiRepository.classifyException(e)
                 _lastError.value = err.message
                 _lastQuotaExceeded.value = err.isQuotaExceeded
@@ -394,10 +502,15 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // Voice Controls
+    // Voice Controls (with Barge-In interruption)
     fun startVoiceConversation() {
         _lastError.value = null
-        voiceManager.startListening { transcript ->
+        if (chatJob?.isActive == true) {
+            chatJob?.cancel()
+            _isThinking.value = false
+        }
+        voiceManager.stopSpeaking()
+        voiceManager.startListening(speechLocaleTag = preferences.value.speechLocaleTag) { transcript ->
             sendChatMessage(transcript, speakReply = true)
         }
     }
@@ -412,7 +525,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 text = text,
                 rate = prefs.speechRate,
                 pitch = prefs.speechPitch,
-                preferredVoiceName = prefs.preferredVoiceName
+                preferredVoiceName = prefs.preferredVoiceName,
+                followSpeechLanguage = prefs.followSpeechLanguage
             )
         }
     }
@@ -847,6 +961,54 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setAutoSpeak(enabled: Boolean) {
         viewModelScope.launch { repository.setAutoSpeak(enabled) }
+    }
+
+    fun setFollowSpeechLanguage(enabled: Boolean) {
+        viewModelScope.launch { repository.setFollowSpeechLanguage(enabled) }
+    }
+
+    fun setHandsFreeVoiceLoop(enabled: Boolean) {
+        viewModelScope.launch { repository.setHandsFreeVoiceLoop(enabled) }
+    }
+
+    fun setSpeechLocaleTag(localeTag: String) {
+        viewModelScope.launch { repository.setSpeechLocaleTag(localeTag) }
+    }
+
+    fun checkForAppUpdates(repoInput: String? = null) {
+        viewModelScope.launch {
+            val prefs = preferences.first()
+            val rawRepo = repoInput?.trim() ?: prefs.updateRepoSlug.ifBlank { BuildConfig.GITHUB_REPO }
+            val normalized = AppUpdateChecker.normalizeRepoSlug(rawRepo)
+            if (repoInput != null && normalized != null) {
+                repository.setUpdateRepoSlug(normalized)
+            }
+            _updateState.value = AppUpdateState.Checking
+            val result = updateChecker.checkForUpdate(normalized ?: rawRepo)
+            _updateState.value = result
+            if (result is AppUpdateState.UpdateAvailable) {
+                _showUpdateDialog.value = true
+            }
+        }
+    }
+
+    fun setUpdateRepoSlug(repoInput: String) {
+        viewModelScope.launch {
+            val normalized = AppUpdateChecker.normalizeRepoSlug(repoInput) ?: repoInput.trim()
+            repository.setUpdateRepoSlug(normalized)
+        }
+    }
+
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        viewModelScope.launch { repository.setAutoCheckUpdates(enabled) }
+    }
+
+    fun openUpdateDialog() {
+        _showUpdateDialog.value = true
+    }
+
+    fun dismissUpdateDialog() {
+        _showUpdateDialog.value = false
     }
 
     fun dismissBanner() {
