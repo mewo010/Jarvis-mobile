@@ -33,6 +33,7 @@ import com.example.ui.theme.CyanHairline
 import com.example.ui.theme.DarkNavyPanel
 import com.example.ui.theme.DeepSpaceBlack
 import com.example.ui.theme.ElectricCyan
+import com.example.update.ApkDiagnosticReport
 import com.example.update.AppUpdateState
 
 enum class HubSubTab(val label: String) {
@@ -79,6 +80,7 @@ fun CoreHubScreen(
     appCheckDebugToken: String? = null,
     onUpdateAppCheckDebugToken: (String) -> Unit = {},
     updateState: AppUpdateState = AppUpdateState.Idle,
+    updateDiagnostics: ApkDiagnosticReport? = null,
     onCheckForUpdates: (String?) -> Unit = {},
     onStartInAppUpdate: () -> Unit = {},
     onCancelUpdateDownload: () -> Unit = {},
@@ -179,6 +181,7 @@ fun CoreHubScreen(
                         firebaseInitState = firebaseInitState,
                         appCheckDebugToken = appCheckDebugToken,
                         updateState = updateState,
+                        updateDiagnostics = updateDiagnostics,
                         isOnline = isOnline,
                         isRecognitionAvailable = isRecognitionAvailable,
                         ttsReady = ttsReady,

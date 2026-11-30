@@ -51,7 +51,7 @@
 - **Memory (`MEMORY`):** Store persistent facts, coding rules, preferences, or project details locally; toggle individual memories on/off to control what gets injected into Gemini's system context.
 - **Web Research (`RESEARCH`):** Queries free, no-key public APIs (**Wikipedia API**, **Hacker News Algolia API**, and **GitHub Search API**), synthesizes a cited Markdown report with Gemini, opens verified source links, and saves full reports (`RESEARCH_REPORT.md`) directly to Projects.
 - **System Dashboard (`SYSTEM`):**
-  - **App Version & Updates (`AppUpdateChecker`):** Shows installed version/build number, lets you configure your GitHub `owner/repo` (auto-populated on CI builds), toggle auto-check on launch, inspect release notes & APK size, and download/install updates in-app with automatic temp APK cleanup.
+  - **App Version & Updates (`AppUpdateChecker` & `ApkPackageInstaller`):** Shows installed version/build number, lets you configure your GitHub `owner/repo` (auto-populated on CI builds), toggle auto-check on launch, validate downloaded APKs (ZIP/manifest structure, `versionCode` check, signing cert match), install via Android `PackageInstaller.Session` with automatic temp APK cleanup, and inspect live **Install Diagnostics**.
   - **Billing Policy & Model Picker:** Enforces $0 free-tier models (`gemini-3.8-flash`, `gemini-3.5-flash-lite`, plus Live audio models).
   - **Firebase & App Check Phone Debug Token Manager:** Shows Firebase init status, displays the device's App Check debug UUID with **Copy Token** and **Firebase Console** deep-link, and lets you paste/apply a custom registered debug token at runtime.
   - **Service Health & Storage Telemetry:** Live checks for Gemini/App Check, Gemini Live Native Audio, SpeechRecognizer, TTS, Room SQLite, and Research endpoints, plus stored project/file/memory/task/message counts and backup export.
@@ -95,7 +95,8 @@
 │       │       │   ├── screens/                   # Home, Voice (Live HUD + Fallback), Developer, Projects, CoreHub
 │       │       │   └── theme/                     # Material 3 dark cyan/navy HUD theme & typography
 │       │       ├── update/
-│       │       │   └── AppUpdateChecker.kt        # GitHub Releases API check, temp APK download & install cleanup
+│       │       │   ├── ApkPackageInstaller.kt     # Android PackageInstaller session + status/error diagnostics
+│       │       │   └── AppUpdateChecker.kt        # GitHub Releases API check, APK/cert validation & temp cleanup
 │       │       └── voice/
 │       │           ├── LiveAudioEngine.kt         # 16kHz AudioRecord + AEC, 24kHz AudioTrack, EpochPlaybackQueue, AudioFocus
 │       │           ├── JarvisVoiceManager.kt      # Fallback SpeechRecognizer + multi-utterance TextToSpeech engine
@@ -151,11 +152,11 @@ When running a sideloaded debug APK on your phone:
 2. Open **Firebase Console → App Check → Apps → `com.aistudio.jarvismobile.jrv4xk` → Manage debug tokens**, paste the UUID, and save.
 3. (Optional) Add the same token as a GitHub Actions secret named `APPCHECK_DEBUG_TOKEN` so future CI builds include it automatically.
 
-### 4. In-App Updates
-- Builds produced by `.github/workflows/build-apk.yml` automatically know their `GITHUB_REPO` and `BUILD_NUMBER`.
-- On launch (or manually via **Core → System → Check for Updates**), Jarvis checks `https://api.github.com/repos/<owner>/<repo>/releases/latest` (with a fallback to `/releases?per_page=5`).
-- When you tap **Download & Install**, Jarvis streams the release APK into a temporary file inside app cache (`cacheDir/updates/jarvis-update-<tag>.apk.tmp`), validates the APK zip header, renames it to `.apk`, prompts **Allow from this source** if needed on Android 8+, and launches Android's Package Installer via `FileProvider`.
-- Once installation finishes (on next launch) or if the installer/download is cancelled, Jarvis automatically deletes all temporary APK files from `cacheDir/updates/`.
+### 4. In-App Updates & Diagnostics
+- Builds produced by `.github/workflows/build-apk.yml` automatically know their `GITHUB_REPO` and `BUILD_NUMBER` (`versionCode`), restore `debug.keystore` from `debug.keystore.base64` (never silently generating a mismatched key), and verify the APK package ID & signing SHA-256 before publishing.
+- On launch (or manually via **Core → System → Check for Updates**), Jarvis checks `https://api.github.com/repos/<owner>/<repo>/releases/latest` (with a fallback to `/releases?per_page=5`) and blocks version downgrades.
+- When you tap **Download & Install**, Jarvis streams the APK into `cacheDir/updates/jarvis-update-<tag>.apk.tmp`, verifies complete download byte count, ZIP central directory, `AndroidManifest.xml`, `com.aistudio.jarvismobile.jrv4xk` package ID, `versionCode >= installed`, and **signing certificate match** against the installed app before launching Android's installer.
+- Jarvis prompts **Allow from this source** if needed on Android 8+, commits the update through `android.content.pm.PackageInstaller` (`FileProvider` `ACTION_VIEW` fallback supported), surfaces exact OS failure codes/messages (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`, `STATUS_FAILURE_CONFLICT`, etc.) in **Core → System → Install Diagnostics**, and cleans up the temporary APK once installation succeeds or is cancelled.
 - If your GitHub repository is private, tap **Open GitHub Releases in Browser** to download while signed in to GitHub in Chrome.
 
 ---

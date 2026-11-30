@@ -261,20 +261,32 @@ fun JarvisRootApp(
     val firebaseInitState by viewModel.firebaseInitState.collectAsStateWithLifecycle()
     val appCheckDebugToken by viewModel.appCheckDebugToken.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val updateDiagnostics by viewModel.updateDiagnostics.collectAsStateWithLifecycle()
     val showUpdateDialog by viewModel.showUpdateDialog.collectAsStateWithLifecycle()
 
     val isOnline = viewModel.isNetworkAvailable()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingApkToInstall by remember { mutableStateOf<File?>(null) }
+    var activeFallbackApk by remember { mutableStateOf<File?>(null) }
     var autoLaunchedApkPath by remember { mutableStateOf<String?>(null) }
 
-    val installApkLauncher = rememberLauncherForActivityResult(
+    val confirmPackageInstallLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
         pendingApkToInstall = null
-        autoLaunchedApkPath = null
-        viewModel.cleanupDownloadedUpdate(showBanner = true)
+        // Do NOT delete the temp APK here — PackageInstaller BroadcastReceiver handles terminal STATUS_SUCCESS / STATUS_FAILURE_*.
+    }
+
+    val fallbackActionViewLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val file = activeFallbackApk
+        activeFallbackApk = null
+        pendingApkToInstall = null
+        if (file != null) {
+            viewModel.onFallbackInstallerClosed(file, result.resultCode)
+        }
     }
 
     fun launchApkInstaller(apkFile: File) {
@@ -283,20 +295,43 @@ fun JarvisRootApp(
             viewModel.cleanupDownloadedUpdate()
             return
         }
-        try {
-            viewModel.dismissUpdateDialog()
-            val installIntent = AppUpdateChecker.buildInstallIntent(context, apkFile)
-            installApkLauncher.launch(installIntent)
-        } catch (e: Exception) {
-            Toast.makeText(context, "Unable to launch installer: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
-        }
+        viewModel.dismissUpdateDialog()
+        viewModel.installDownloadedApk(
+            apkFile = apkFile,
+            onUserConfirmationRequired = { confirmIntent ->
+                try {
+                    confirmPackageInstallLauncher.launch(confirmIntent)
+                } catch (e: Exception) {
+                    Toast.makeText(
+                        context,
+                        "Unable to open install confirmation: ${e.localizedMessage}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            },
+            onFallbackActionViewRequired = { fallbackFile ->
+                try {
+                    activeFallbackApk = fallbackFile
+                    val installIntent = AppUpdateChecker.buildInstallIntent(context, fallbackFile)
+                    fallbackActionViewLauncher.launch(installIntent)
+                } catch (e: Exception) {
+                    activeFallbackApk = null
+                    Toast.makeText(
+                        context,
+                        "Unable to launch fallback installer: ${e.localizedMessage}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        )
     }
 
     val unknownSourcesLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
         val file = pendingApkToInstall
-        if (file != null && (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls())) {
+        if (file != null && viewModel.canRequestPackageInstalls()) {
+            pendingApkToInstall = null
             launchApkInstaller(file)
         } else if (file != null) {
             Toast.makeText(context, "Enable 'Allow from this source' to install updates.", Toast.LENGTH_LONG).show()
@@ -304,14 +339,10 @@ fun JarvisRootApp(
     }
 
     fun triggerApkInstall(apkFile: File) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+        if (!viewModel.canRequestPackageInstalls()) {
             pendingApkToInstall = apkFile
             Toast.makeText(context, "Allow installing updates from Jarvis Mobile, then press Back.", Toast.LENGTH_LONG).show()
-            val settingsIntent = Intent(
-                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                Uri.parse("package:${context.packageName}")
-            )
-            unknownSourcesLauncher.launch(settingsIntent)
+            unknownSourcesLauncher.launch(viewModel.buildUnknownSourcesSettingsIntent())
         } else {
             launchApkInstaller(apkFile)
         }
@@ -322,7 +353,7 @@ fun JarvisRootApp(
         if (ready != null && autoLaunchedApkPath != ready.apkFilePath) {
             autoLaunchedApkPath = ready.apkFilePath
             triggerApkInstall(File(ready.apkFilePath))
-        } else if (updateState !is AppUpdateState.ReadyToInstall) {
+        } else if (updateState !is AppUpdateState.ReadyToInstall && updateState !is AppUpdateState.Installing) {
             autoLaunchedApkPath = null
         }
     }
@@ -449,10 +480,12 @@ fun JarvisRootApp(
                                 when (updateState) {
                                     is AppUpdateState.UpdateAvailable,
                                     is AppUpdateState.Downloading,
-                                    is AppUpdateState.ReadyToInstall -> {
+                                    is AppUpdateState.ReadyToInstall,
+                                    is AppUpdateState.Installing -> {
                                         val badgeText = when (updateState) {
                                             is AppUpdateState.Downloading -> "DL..."
                                             is AppUpdateState.ReadyToInstall -> "INSTALL"
+                                            is AppUpdateState.Installing -> "INST..."
                                             else -> "UPDATE"
                                         }
                                         StatusPill(
@@ -699,6 +732,7 @@ fun JarvisRootApp(
                                 appCheckDebugToken = appCheckDebugToken,
                                 onUpdateAppCheckDebugToken = { viewModel.updateAppCheckDebugToken(it) },
                                 updateState = updateState,
+                                updateDiagnostics = updateDiagnostics,
                                 onCheckForUpdates = { viewModel.checkForAppUpdates(it) },
                                 onStartInAppUpdate = { viewModel.startInAppUpdate() },
                                 onCancelUpdateDownload = { viewModel.cancelUpdateDownload() },
@@ -855,10 +889,19 @@ fun JarvisRootApp(
                     containerColor = DarkNavyPanel,
                     title = { Text("Ready to Install ${state.release.tagName}") },
                     text = {
-                        Text(
-                            "Temporary APK is ready. Install the update now; the temp APK file will be deleted automatically once finished.",
-                            style = MaterialTheme.typography.bodySmall
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                "Verified APK is ready (${state.diagnostics.downloadedPackageName ?: BuildConfig.APPLICATION_ID} #${state.diagnostics.downloadedVersionCode ?: "?"}). Your projects, memories, and chats remain intact.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            if (state.diagnostics.validationSummary.isNotBlank()) {
+                                Text(
+                                    state.diagnostics.validationSummary,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = EmeraldOnline
+                                )
+                            }
+                        }
                     },
                     confirmButton = {
                         Button(
@@ -877,6 +920,60 @@ fun JarvisRootApp(
                             viewModel.dismissUpdateDialog()
                         }) {
                             Text("Delete Temp")
+                        }
+                    }
+                )
+            }
+
+            is AppUpdateState.Installing -> {
+                AlertDialog(
+                    onDismissRequest = { viewModel.dismissUpdateDialog() },
+                    containerColor = DarkNavyPanel,
+                    title = { Text("Installing ${state.release.tagName}") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                "Handing APK to Android PackageInstaller. Confirm the system dialog to complete updating in place.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { viewModel.dismissUpdateDialog() }) {
+                            Text("Hide")
+                        }
+                    }
+                )
+            }
+
+            is AppUpdateState.Error -> {
+                AlertDialog(
+                    onDismissRequest = { viewModel.dismissUpdateDialog() },
+                    containerColor = DarkNavyPanel,
+                    title = { Text("Update Issue") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(state.message, style = MaterialTheme.typography.bodySmall, color = AmberWorking)
+                            state.diagnostics?.remediationHint?.let { hint ->
+                                Text(hint, style = MaterialTheme.typography.labelSmall)
+                            }
+                            state.diagnostics?.installerRawMessage?.let { raw ->
+                                Text("OS detail: $raw", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            viewModel.dismissUpdateDialog()
+                            navigateModule("system")
+                        }) {
+                            Text("Open Diagnostics")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { viewModel.dismissUpdateDialog() }) {
+                            Text("Close")
                         }
                     }
                 )

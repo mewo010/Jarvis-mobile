@@ -73,6 +73,7 @@ import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.ElevatedNavy
 import com.example.ui.theme.EmeraldOnline
 import com.example.ui.theme.GlassBorderCyan
+import com.example.update.ApkDiagnosticReport
 import com.example.update.AppUpdateState
 import java.util.Locale
 
@@ -83,6 +84,7 @@ internal fun SystemDashboardTab(
     firebaseInitState: FirebaseInitState,
     appCheckDebugToken: String?,
     updateState: AppUpdateState,
+    updateDiagnostics: ApkDiagnosticReport? = null,
     isOnline: Boolean,
     isRecognitionAvailable: Boolean,
     ttsReady: Boolean,
@@ -377,6 +379,32 @@ internal fun SystemDashboardTab(
                         }
                     }
 
+                    is AppUpdateState.Installing -> {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = ElevatedNavy,
+                            border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.6f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                StatusPill(
+                                    text = "INSTALLING ${updateState.release.tagName}",
+                                    accentColor = ElectricCyan,
+                                    showPulseDot = true
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "Handing validated APK to Android PackageInstaller. Accept the system prompt to complete the update (your existing data stays intact).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            }
+                        }
+                    }
+
                     is AppUpdateState.Error -> {
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
@@ -384,6 +412,15 @@ internal fun SystemDashboardTab(
                             style = MaterialTheme.typography.bodySmall,
                             color = AmberWorking
                         )
+                        val hint = updateState.diagnostics?.remediationHint
+                        if (!hint.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = hint,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         if (!updateState.fallbackReleasesUrl.isNullOrBlank()) {
                             Spacer(modifier = Modifier.height(6.dp))
                             OutlinedButton(
@@ -405,6 +442,11 @@ internal fun SystemDashboardTab(
                     }
 
                     AppUpdateState.Idle -> Unit
+                }
+
+                if (updateDiagnostics != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    UpdateDiagnosticsCard(diagnostics = updateDiagnostics)
                 }
             }
         }
@@ -726,5 +768,95 @@ private fun ServiceStatusRow(name: String, status: String, ok: Boolean) {
             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
             modifier = Modifier.size(16.dp)
         )
+    }
+}
+
+@Composable
+private fun UpdateDiagnosticsCard(diagnostics: ApkDiagnosticReport) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = ElevatedNavy,
+        border = BorderStroke(
+            1.dp,
+            when (diagnostics.signingMatch) {
+                false -> CrimsonAlert.copy(alpha = 0.7f)
+                true -> EmeraldOnline.copy(alpha = 0.45f)
+                null -> GlassBorderCyan
+            }
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("update_diagnostics_card")
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                text = "INSTALL DIAGNOSTICS",
+                style = MaterialTheme.typography.labelMedium,
+                color = ElectricCyan
+            )
+            Text(
+                text = "Download: ${diagnostics.downloadStatus}",
+                style = MaterialTheme.typography.labelSmall
+            )
+            diagnostics.apkFileSizeBytes?.let { size ->
+                val expectedNote = diagnostics.expectedSizeBytes?.let { " / expected ${String.format(Locale.US, "%.1f MB", it / (1024.0 * 1024.0))}" }.orEmpty()
+                Text(
+                    text = "APK Size: ${String.format(Locale.US, "%.2f MB", size / (1024.0 * 1024.0))} ($size B$expectedNote)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Text(
+                text = "Package ID: ${diagnostics.downloadedPackageName ?: "n/a"} (installed: ${diagnostics.installedPackageName})",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (diagnostics.downloadedPackageName == null || diagnostics.downloadedPackageName == diagnostics.installedPackageName) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    CrimsonAlert
+                }
+            )
+            if (diagnostics.installedVersionCode != null || diagnostics.downloadedVersionCode != null) {
+                Text(
+                    text = "Version Code: installed #${diagnostics.installedVersionCode ?: "?"} → downloaded #${diagnostics.downloadedVersionCode ?: "?"} (${diagnostics.downloadedVersionName ?: "n/a"})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            val certStatus = when (diagnostics.signingMatch) {
+                true -> "MATCHED (${diagnostics.downloadedCertSha256Prefix.orEmpty()}…)"
+                false -> "MISMATCH (installed ${diagnostics.installedCertSha256Prefix ?: "?"}… vs APK ${diagnostics.downloadedCertSha256Prefix ?: "?"}…)"
+                null -> "Unavailable before install"
+            }
+            Text(
+                text = "Signing Cert: $certStatus",
+                style = MaterialTheme.typography.labelSmall,
+                color = when (diagnostics.signingMatch) {
+                    true -> EmeraldOnline
+                    false -> CrimsonAlert
+                    null -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            )
+            diagnostics.installerLaunchMethod?.let { method ->
+                Text(
+                    text = "Installer Method: $method",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (diagnostics.installerStatusLabel != null || diagnostics.installerRawMessage != null) {
+                Text(
+                    text = "Installer Status: ${diagnostics.installerStatusLabel ?: "n/a"}${diagnostics.installerRawMessage?.let { " · $it" }.orEmpty()}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                    color = if (diagnostics.installerStatusLabel == "STATUS_SUCCESS") EmeraldOnline else AmberWorking
+                )
+            }
+            if (diagnostics.validationSummary.isNotBlank()) {
+                Text(
+                    text = diagnostics.validationSummary,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
     }
 }

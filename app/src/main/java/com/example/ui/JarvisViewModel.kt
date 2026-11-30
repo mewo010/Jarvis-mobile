@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import androidx.lifecycle.AndroidViewModel
@@ -34,8 +35,13 @@ import com.example.export.ZipExporter
 import com.example.BuildConfig
 import com.example.research.ResearchSource
 import com.example.research.WebResearchRepository
+import com.example.update.ApkDiagnosticReport
+import com.example.update.ApkInstallEvent
+import com.example.update.ApkPackageInstaller
+import com.example.update.AppReleaseInfo
 import com.example.update.AppUpdateChecker
 import com.example.update.AppUpdateState
+import java.io.File
 import com.example.voice.JarvisVoiceManager
 import com.example.voice.ReasoningFilter
 import com.example.voice.StreamingSentenceSplitter
@@ -81,6 +87,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val aiRepository = AiRepository(application.applicationContext)
     private val researchRepository = WebResearchRepository()
     private val updateChecker = AppUpdateChecker()
+    private val apkInstaller = ApkPackageInstaller(application)
     val voiceManager = JarvisVoiceManager(application)
     val firebaseInitState: StateFlow<com.example.ai.FirebaseInitState> = com.example.ai.FirebaseBootstrap.state
     val appCheckDebugToken: StateFlow<String?> = com.example.ai.AppCheckState.debugToken
@@ -203,6 +210,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _updateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
     val updateState: StateFlow<AppUpdateState> = _updateState.asStateFlow()
+
+    private val _updateDiagnostics = MutableStateFlow<ApkDiagnosticReport?>(null)
+    val updateDiagnostics: StateFlow<ApkDiagnosticReport?> = _updateDiagnostics.asStateFlow()
 
     private val _showUpdateDialog = MutableStateFlow(false)
     val showUpdateDialog: StateFlow<Boolean> = _showUpdateDialog.asStateFlow()
@@ -1201,13 +1211,18 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
         updateDownloadJob?.cancel()
         updateDownloadJob = viewModelScope.launch {
+            _updateDiagnostics.value = ApkDiagnosticReport(
+                downloadStatus = "Downloading ${release.tagName}...",
+                apkFileName = release.apkFileName,
+                expectedSizeBytes = release.apkSizeBytes
+            )
             _updateState.value = AppUpdateState.Downloading(
                 checkedRepo = available.checkedRepo,
                 release = release,
                 bytesDownloaded = 0L,
                 totalBytes = release.apkSizeBytes ?: -1L
             )
-            val result = updateChecker.downloadUpdateApk(
+            val result = updateChecker.downloadAndValidateUpdateApk(
                 context = getApplication(),
                 release = release
             ) { downloaded, total ->
@@ -1219,21 +1234,178 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
 
-            result.onSuccess { apkFile ->
+            result.onSuccess { outcome ->
+                _updateDiagnostics.value = outcome.validation.report
                 _updateState.value = AppUpdateState.ReadyToInstall(
                     checkedRepo = available.checkedRepo,
                     release = release,
-                    apkFilePath = apkFile.absolutePath
+                    apkFilePath = outcome.apkFile.absolutePath,
+                    diagnostics = outcome.validation.report
                 )
             }.onFailure { err ->
                 if (err is CancellationException) throw err
+                val diag = (err as? AppUpdateChecker.ApkDownloadException)?.diagnostics
+                    ?: ApkDiagnosticReport(
+                        downloadStatus = "Failed",
+                        apkFileName = release.apkFileName,
+                        validationSummary = err.localizedMessage ?: "Failed to download update APK."
+                    )
+                _updateDiagnostics.value = diag
                 _updateState.value = AppUpdateState.Error(
                     message = err.localizedMessage ?: "Failed to download update APK.",
                     checkedRepo = available.checkedRepo,
-                    fallbackReleasesUrl = release.htmlUrl.ifBlank { null }
+                    fallbackReleasesUrl = release.htmlUrl.ifBlank { null },
+                    diagnostics = diag
                 )
             }
         }
+    }
+
+    fun canRequestPackageInstalls(): Boolean = apkInstaller.canRequestPackageInstalls()
+
+    fun buildUnknownSourcesSettingsIntent() = apkInstaller.buildUnknownSourcesSettingsIntent()
+
+    fun installDownloadedApk(
+        apkFile: File,
+        onUserConfirmationRequired: (android.content.Intent) -> Unit,
+        onFallbackActionViewRequired: (File) -> Unit
+    ) {
+        val currentReady = _updateState.value as? AppUpdateState.ReadyToInstall
+        val release = currentReady?.release ?: lastCheckedAvailable?.release ?: AppReleaseInfo(
+            tagName = "update",
+            versionName = "",
+            buildNumber = null,
+            title = apkFile.name,
+            releaseNotes = "",
+            publishedAt = "",
+            htmlUrl = "",
+            apkDownloadUrl = null,
+            apkFileName = apkFile.name,
+            apkSizeBytes = apkFile.takeIf { it.exists() }?.length()
+        )
+        val checkedRepo = currentReady?.checkedRepo ?: lastCheckedAvailable?.checkedRepo.orEmpty()
+
+        val validation = AppUpdateChecker.inspectAndValidateApk(
+            context = getApplication(),
+            apkFile = apkFile,
+            expectedSizeBytes = release.apkSizeBytes
+        )
+        if (!validation.isValid) {
+            val failDiag = validation.report.copy(installerLaunchMethod = "Blocked by Pre-Install Check")
+            _updateDiagnostics.value = failDiag
+            _updateState.value = AppUpdateState.Error(
+                message = validation.blockingReason ?: "APK pre-install validation failed.",
+                checkedRepo = checkedRepo,
+                fallbackReleasesUrl = release.htmlUrl.ifBlank { null },
+                diagnostics = failDiag
+            )
+            AppUpdateChecker.cleanupApkFileIfPresent(apkFile)
+            return
+        }
+
+        val baseDiag = validation.report.copy(installerLaunchMethod = "PackageInstaller Session")
+        _updateDiagnostics.value = baseDiag
+        _updateState.value = AppUpdateState.Installing(
+            checkedRepo = checkedRepo,
+            release = release,
+            apkFilePath = apkFile.absolutePath,
+            diagnostics = baseDiag
+        )
+
+        viewModelScope.launch {
+            try {
+                apkInstaller.installApkViaPackageInstaller(apkFile) { event ->
+                    when (event) {
+                        is ApkInstallEvent.SessionCommitted -> {
+                            val d = (_updateDiagnostics.value ?: baseDiag).copy(
+                                installerLaunchMethod = "PackageInstaller Session #${event.sessionId}",
+                                installerStatusLabel = "SESSION_COMMITTED"
+                            )
+                            _updateDiagnostics.value = d
+                        }
+
+                        is ApkInstallEvent.UserConfirmationRequired -> {
+                            val d = (_updateDiagnostics.value ?: baseDiag).copy(
+                                installerStatusCode = android.content.pm.PackageInstaller.STATUS_PENDING_USER_ACTION,
+                                installerStatusLabel = "STATUS_PENDING_USER_ACTION"
+                            )
+                            _updateDiagnostics.value = d
+                            onUserConfirmationRequired(event.confirmIntent)
+                        }
+
+                        is ApkInstallEvent.Succeeded -> {
+                            AppUpdateChecker.cleanupApkFileIfPresent(apkFile)
+                            val d = (_updateDiagnostics.value ?: baseDiag).copy(
+                                installerStatusCode = event.statusCode,
+                                installerStatusLabel = "STATUS_SUCCESS",
+                                installerRawMessage = event.rawMessage,
+                                validationSummary = "Update installed successfully; temporary APK deleted."
+                            )
+                            _updateDiagnostics.value = d
+                            _statusBanner.value = "Update installed successfully. Temp APK deleted."
+                        }
+
+                        is ApkInstallEvent.Cancelled -> {
+                            val d = (_updateDiagnostics.value ?: baseDiag).copy(
+                                installerStatusCode = event.statusCode,
+                                installerStatusLabel = "STATUS_FAILURE_ABORTED",
+                                installerRawMessage = event.rawMessage ?: "Cancelled by user",
+                                remediationHint = "Installation was cancelled. Tap Install Now to retry or Delete Temp to discard."
+                            )
+                            _updateDiagnostics.value = d
+                            _updateState.value = AppUpdateState.ReadyToInstall(
+                                checkedRepo = checkedRepo,
+                                release = release,
+                                apkFilePath = apkFile.absolutePath,
+                                diagnostics = d
+                            )
+                            _statusBanner.value = "Update installation cancelled."
+                        }
+
+                        is ApkInstallEvent.Failed -> {
+                            val d = (_updateDiagnostics.value ?: baseDiag).copy(
+                                installerStatusCode = event.statusCode,
+                                installerStatusLabel = event.statusLabel,
+                                installerRawMessage = event.rawMessage,
+                                validationSummary = event.friendlyMessage,
+                                remediationHint = event.remediationHint
+                            )
+                            _updateDiagnostics.value = d
+                            _updateState.value = AppUpdateState.Error(
+                                message = event.friendlyMessage,
+                                checkedRepo = checkedRepo,
+                                fallbackReleasesUrl = release.htmlUrl.ifBlank { null },
+                                diagnostics = d
+                            )
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                val fallbackDiag = baseDiag.copy(
+                    installerLaunchMethod = "ACTION_VIEW FileProvider (Fallback)",
+                    installerRawMessage = "PackageInstaller fallback triggered: ${e.localizedMessage}",
+                    remediationHint = "Using Android ACTION_VIEW fallback. Note: Android ACTION_VIEW does not return exact PackageInstaller failure codes."
+                )
+                _updateDiagnostics.value = fallbackDiag
+                _updateState.value = AppUpdateState.ReadyToInstall(
+                    checkedRepo = checkedRepo,
+                    release = release,
+                    apkFilePath = apkFile.absolutePath,
+                    diagnostics = fallbackDiag
+                )
+                onFallbackActionViewRequired(apkFile)
+            }
+        }
+    }
+
+    fun onFallbackInstallerClosed(apkFile: File, resultCode: Int) {
+        val currentDiag = _updateDiagnostics.value ?: ApkDiagnosticReport(apkFileName = apkFile.name)
+        val note = "Fallback installer closed (Activity resultCode=$resultCode). Android ACTION_VIEW does not expose exact PackageInstaller failure status codes."
+        _updateDiagnostics.value = currentDiag.copy(
+            installerLaunchMethod = "ACTION_VIEW FileProvider (Fallback)",
+            installerRawMessage = note
+        )
+        _statusBanner.value = "Installer finished. Temporary APK kept until you confirm or clean up."
     }
 
     fun cancelUpdateDownload() {
@@ -1245,7 +1417,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun cleanupDownloadedUpdate(showBanner: Boolean = false) {
         val deleted = AppUpdateChecker.cleanupPendingApks(getApplication())
-        if (_updateState.value is AppUpdateState.ReadyToInstall) {
+        if (_updateState.value is AppUpdateState.ReadyToInstall || _updateState.value is AppUpdateState.Installing) {
             _updateState.value = lastCheckedAvailable ?: AppUpdateState.Idle
         }
         if (showBanner && deleted > 0) {
@@ -1294,6 +1466,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
+        apkInstaller.unregisterActiveReceiver()
         liveVoiceClient.release()
         voiceManager.release()
     }
