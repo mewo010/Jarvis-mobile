@@ -12,9 +12,13 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
 
@@ -27,7 +31,15 @@ data class VoiceOption(
     val localeTag: String = "en-GB"
 )
 
-class JarvisVoiceManager(private val context: Context) {
+class JarvisVoiceManager(
+    private val context: Context,
+    private val piper: PiperTtsEngine? = null
+) {
+    private val piperScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /** Set from preferences: route speech through the offline J.A.R.V.I.S. voice when possible. */
+    @Volatile var usePiperVoice: Boolean = false
+
     private var speechRecognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var onFinalTranscript: ((String) -> Unit)? = null
@@ -64,8 +76,31 @@ class JarvisVoiceManager(private val context: Context) {
 
     private var cachedVoices: List<Voice> = emptyList()
 
+    /** True when the offline J.A.R.V.I.S. (Piper ONNX) voice is installed and initialising. */
+    val piperReady: StateFlow<Boolean>? = piper?.isReady
+
+    val piperError: StateFlow<String?>? = piper?.lastError
+
     init {
         initTts()
+        piper?.let { engine ->
+            piperScope.launch {
+                engine.isSpeaking.collect { speaking ->
+                    val androidBusy = synchronized(ttsQueueLock) { pendingUtteranceIds.isNotEmpty() }
+                    _isSpeaking.value = speaking || androidBusy
+                }
+            }
+        }
+    }
+
+    /**
+     * Returns the Piper engine only when the offline voice is selected, its files exist and it
+     * has not failed to load. Any other state quietly leaves Android TextToSpeech in charge.
+     */
+    private fun activePiper(): PiperTtsEngine? {
+        val engine = piper ?: return null
+        if (!usePiperVoice || !engine.isUsable()) return null
+        return engine
     }
 
     private fun initTts() {
@@ -269,6 +304,12 @@ class JarvisVoiceManager(private val context: Context) {
     }
 
     fun beginStreamingSpeech(onAllFinished: (() -> Unit)? = null) {
+        val piperEngine = activePiper()
+        if (piperEngine != null) {
+            piperEngine.warmUp()
+            piperEngine.beginStreaming(onAllFinished)
+            return
+        }
         synchronized(ttsQueueLock) {
             pendingUtteranceIds.clear()
             streamExpectingMoreSentences = true
@@ -284,11 +325,19 @@ class JarvisVoiceManager(private val context: Context) {
         preferredVoiceName: String = "",
         followSpeechLanguage: Boolean = true
     ): Boolean {
-        val engine = tts ?: return false
-        if (!_ttsReady.value) return false
-
         val cleaned = SpeakableTextSanitizer.sanitize(sentence)
         if (cleaned.isBlank()) return false
+
+        activePiper()?.let { piperEngine ->
+            return piperEngine.speakStreamingSentence(
+                sentence = cleaned,
+                isFirstSentence = isFirstSentence,
+                rate = rate
+            )
+        }
+
+        val engine = tts ?: return false
+        if (!_ttsReady.value) return false
 
         applyVoiceAndTuning(
             engine = engine,
@@ -324,6 +373,11 @@ class JarvisVoiceManager(private val context: Context) {
     }
 
     fun finishStreamingSpeech(triggerCompletionIfIdle: Boolean = true) {
+        val piperEngine = activePiper()
+        if (piperEngine != null) {
+            piperEngine.finishStreaming(triggerCompletionIfIdle)
+            return
+        }
         val callbackToRun: (() -> Unit)? = synchronized(ttsQueueLock) {
             streamExpectingMoreSentences = false
             if (pendingUtteranceIds.isEmpty()) {
@@ -350,11 +404,17 @@ class JarvisVoiceManager(private val context: Context) {
         preferredVoiceName: String = "",
         followSpeechLanguage: Boolean = true
     ) {
-        val engine = tts ?: return
-        if (!_ttsReady.value) return
-
         val cleaned = SpeakableTextSanitizer.sanitize(text)
         if (cleaned.isBlank()) return
+
+        activePiper()?.let { piperEngine ->
+            piperEngine.warmUp()
+            piperEngine.speak(cleaned, rate)
+            return
+        }
+
+        val engine = tts ?: return
+        if (!_ttsReady.value) return
 
         val splitter = StreamingSentenceSplitter()
         val sentences = splitter.feed(cleaned).toMutableList()
@@ -439,6 +499,7 @@ class JarvisVoiceManager(private val context: Context) {
     }
 
     fun stopSpeaking() {
+        piper?.stop()
         synchronized(ttsQueueLock) {
             pendingUtteranceIds.clear()
             streamExpectingMoreSentences = false

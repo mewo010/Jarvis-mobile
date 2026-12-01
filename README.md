@@ -32,6 +32,8 @@
 - **Session Controls & Resumption:** Full **Start**, **Mute/Pause Mic**, **Resume Mic**, **Interrupt**, **End Session**, live session duration timer (`MM:SS`), context-window compression, and `SessionResumptionConfig` auto-reconnect support.
 - **Voice Workspace Tools (Confirmation-Gated):** Safely query saved Projects, Files, Tasks, Memories, System Status, or Web Research by voice; mutating actions (`create_task`, `save_memory`, `create_project`, `delete_*`) always require explicit on-screen **Approve** confirmation before touching local storage.
 - **Standard Voice Fallback Mode:** Automatic/one-tap fallback to Android `SpeechRecognizer` + streaming Gemini Flash + `ReasoningFilter` + `StreamingSentenceSplitter` + sentence-level `TextToSpeech` + keyboard dictation whenever Live API is offline, rate-limited, or disabled.
+- **Offline J.A.R.V.I.S. Voice (`PiperTtsEngine` + `PiperVoiceModelManager`):** Optional on-device synthesis from the Piper VITS `jarvis-medium` ONNX voice, downloaded on demand (~63.5 MB, never bundled in the APK) into `filesDir/voices/jarvis/`. ONNX Runtime Android runs inference and the resulting 16-bit mono 22,050 Hz PCM is streamed through `AudioTrack` with immediate `pause()` + `flush()` barge-in. Every speech path (fallback voice mode, Home **Read Aloud**, **Test Voice**) uses it when available and silently falls back to Android `TextToSpeech` while the model is missing or the session fails to load. See [Offline J.A.R.V.I.S. Voice Model](#6-offline-jarvis-voice-model-optional-on-demand-download).
+- **Voice Engine Switch on the Voice Screen:** Choose **Gemini Live (Cloud)** for real-time bidirectional audio, or **J.A.R.V.I.S. Voice (Offline Piper)** for fully local, free, offline replies — with the offline chip showing whether the voice model is installed.
 
 ### 3. AI Software Developer (`Dev`)
 - **Multi-Language Project Generation:** Supports `Python`, `HTML`, `JavaScript`, `TypeScript`, `React`, `CSS`, `Kotlin`, and `Java`.
@@ -54,7 +56,8 @@
   - **App Version & Updates (`AppUpdateChecker` & `ApkPackageInstaller`):** Shows installed version/build number, lets you configure your GitHub `owner/repo` (auto-populated on CI builds), toggle auto-check on launch, validate downloaded APKs (ZIP/manifest structure, `versionCode` check, signing cert match), install via Android `PackageInstaller.Session` with automatic temp APK cleanup, and inspect live **Install Diagnostics**.
   - **Billing Policy & Model Picker:** Enforces $0 free-tier models (`gemini-3.8-flash`, `gemini-3.5-flash-lite`, plus Live audio models).
   - **Firebase & App Check Phone Debug Token Manager:** Shows Firebase init status, displays the device's App Check debug UUID with **Copy Token** and **Firebase Console** deep-link, and lets you paste/apply a custom registered debug token at runtime.
-  - **Service Health & Storage Telemetry:** Live checks for Gemini/App Check, Gemini Live Native Audio, SpeechRecognizer, TTS, Room SQLite, and Research endpoints, plus stored project/file/memory/task/message counts and backup export.
+  - **J.A.R.V.I.S. Offline Voice Card:** Shows whether the on-device Piper voice is installed and how much space it uses, exposes the Piper/Android/Auto engine preference, and offers **Download**/**Update Voice Model**, live progress, **Test Voice**, and **Delete Voice** (see [section 6](#6-offline-jarvis-voice-model-optional-on-demand-download)).
+  - **Service Health & Storage Telemetry:** Live checks for Gemini/App Check, Gemini Live Native Audio, SpeechRecognizer, TTS, Piper offline voice readiness, Room SQLite, and Research endpoints, plus stored project/file/memory/task/message counts and backup export.
 
 ---
 
@@ -99,13 +102,18 @@
 │       │       │   └── AppUpdateChecker.kt        # GitHub Releases API check, APK/cert validation & temp cleanup
 │       │       └── voice/
 │       │           ├── LiveAudioEngine.kt         # 16kHz AudioRecord + AEC, 24kHz AudioTrack, EpochPlaybackQueue, AudioFocus
-│       │           ├── JarvisVoiceManager.kt      # Fallback SpeechRecognizer + multi-utterance TextToSpeech engine
+│       │           ├── JarvisVoiceManager.kt      # Fallback SpeechRecognizer + multi-utterance TextToSpeech engine, Piper routing
+│       │           ├── PiperModelAssets.kt        # HF tree parsing, inference-file filtering, install state & engine fallback policy
+│       │           ├── PiperModelConfig.kt        # .onnx.json parser, phoneme-id sequence builder & rule-based G2P (PiperPhonemizer)
+│       │           ├── PiperTtsEngine.kt          # ONNX Runtime session + AudioTrack playback of the offline J.A.R.V.I.S. voice
+│       │           ├── PiperVoiceModelManager.kt  # On-demand voice download with progress, SHA-256/size checks & atomic rename
 │       │           └── VoicePipelineUtils.kt      # ReasoningFilter, StreamingSentenceSplitter, SpeakableTextSanitizer
 │       └── test/java/com/example/
 │           ├── AppUpdateCheckerTest.kt            # Slug normalization, semver/build comparison & JSON asset tests
 │           ├── ExampleRobolectricTest.kt          # Firebase/App Check safe init & configuration error tests
 │           ├── ExampleUnitTest.kt                 # Basic JVM unit test
 │           ├── GeminiLiveVoiceTest.kt             # Live model policy, PCM RMS, epoch interruption queue, Live tools & prefs
+│           ├── PiperVoiceTest.kt                  # Real phoneme-map coverage, G2P/stress, HF asset filtering & fallback tests
 │           └── VoicePipelineUtilsTest.kt          # Reasoning filter, sentence splitter & script detection tests
 ├── build.gradle.kts
 ├── gradle/libs.versions.toml                      # Version catalog
@@ -120,6 +128,7 @@
 - **AI & Security:** Firebase AI Logic (`firebase-ai`), Firebase App Check (`firebase-appcheck-debug` in debug builds, `firebase-appcheck-playintegrity`/reCAPTCHA support)
 - **Persistence:** Room SQLite + KSP, Jetpack DataStore Preferences
 - **Networking:** OkHttp, Retrofit, Moshi
+- **On-Device Speech:** Android `SpeechRecognizer` + `TextToSpeech`, plus ONNX Runtime Android (`com.microsoft.onnxruntime:onnxruntime-android`) running the optional Piper VITS voice
 - **Concurrency:** Kotlin Coroutines & StateFlow (`collectAsStateWithLifecycle`)
 - **Permissions:** `INTERNET` (normal), `RECORD_AUDIO` (runtime-requested on microphone use), and `REQUEST_INSTALL_PACKAGES` (allows in-app update APK installation via Android Package Installer & `FileProvider`; no broad storage permissions)
 
@@ -171,6 +180,18 @@ Android installs an APK over an existing app only when **both are signed by the 
 2. If the mismatch is **CI-side** (the verification step says the APK certificate differs from the pinned keystore), fix the `DEBUG_KEYSTORE_BASE64` secret — do not publish that build.
 3. If the mismatch means the **installed app was signed with a different key**, the only fix is a **one-time reinstall**: export a workspace backup first (**Core → System → Export Full Workspace Backup**) so nothing is lost, uninstall the app once, then install the new signed APK. Jarvis never uninstalls the app or clears Room, DataStore, projects, memories or conversations automatically.
 4. Once every install comes from the pinned keystore, later builds install in place again and keep all local data.
+
+### 6. Offline J.A.R.V.I.S. Voice Model (Optional, On-Demand Download)
+
+The offline voice is **not bundled in the APK** — the app stays the same size until you ask for it.
+
+- **Where it comes from:** the `jgkawell/jarvis` Piper voice on Hugging Face, `en/en_GB/jarvis/medium/jarvis-medium.onnx` (63,511,038 bytes) plus `jarvis-medium.onnx.json` (~7 KB). Only those two inference files are ever fetched: the ~845 MB / ~1 GB `.ckpt` training checkpoints, audio samples and model cards are filtered out.
+- **Where it lives:** `context.filesDir/voices/jarvis/` (private app storage). Each download streams into a `.tmp` file, is checked against the size and SHA-256 reported by the Hugging Face API, then renamed into place atomically. A cancelled/failed download leaves no partial model, and **Delete Voice** removes it so it can be fetched again.
+- **How to install:** **Core → System → J.A.R.V.I.S. OFFLINE VOICE** card → **Download** (or **Update Voice Model** to re-download). Live progress and on-disk size are reported there, and **Test Voice** speaks a sample sentence through the new engine.
+- **Engine preference:** the same card offers `AUTO` (Piper once the model is installed), `ANDROID_TTS`, and `PIPER_JARVIS_ONNX`. An explicit Piper selection still degrades to Android `TextToSpeech` while the model is absent or the ONNX session fails to load, so the assistant is never silent. The Voice screen's **J.A.R.V.I.S. VOICE** chip shows the same readiness status.
+- **What it runs:** [ONNX Runtime Android](https://onnxruntime.ai/) executes the voice's VITS graph with its published signature — `input` `int64 [1, phonemes]`, `input_lengths` `int64 [1]`, `scales` `float32 [3]` (noise/length/noise-`w`) and `output` `float32 [1, time, 1, 1]` — decoded to 16-bit mono PCM at 22,050 Hz and played through `AudioTrack`. The session is created lazily on first use.
+- **Pronunciation (known limitation):** text-to-phonemes uses `PiperPhonemizer`, a pure-Kotlin rule table (digraphs, soft `c`/`g`, voiced `th`, silent `e`, primary stress `ˈ`) that emits IPA restricted to the voice's own `phoneme_id_map` (157 symbols, including `ˈ`, `ˌ` and `ː`). It is deliberately **not** eSpeak-NG, so no native phonemizer binary, NDK or extra CI setup is needed and every ABI works — but irregular English words can sound approximate. Switch to `ANDROID_TTS` when naturalness matters more than being fully offline.
+- **Networking:** the ~63 MB download is the only network use of this feature, and it is entirely optional; nothing else about the assistant changes.
 
 ---
 

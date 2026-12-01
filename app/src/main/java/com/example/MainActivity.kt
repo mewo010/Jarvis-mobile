@@ -263,6 +263,9 @@ fun JarvisRootApp(
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val updateDiagnostics by viewModel.updateDiagnostics.collectAsStateWithLifecycle()
     val showUpdateDialog by viewModel.showUpdateDialog.collectAsStateWithLifecycle()
+    val piperModelState by viewModel.piperModelState.collectAsStateWithLifecycle()
+    val piperReady by viewModel.piperReady.collectAsStateWithLifecycle()
+    val piperError by viewModel.piperError.collectAsStateWithLifecycle()
 
     val isOnline = viewModel.isNetworkAvailable()
 
@@ -662,7 +665,10 @@ fun JarvisRootApp(
                                 onAutoSpeakChange = { viewModel.setAutoSpeak(it) },
                                 onFollowLanguageChange = { viewModel.setFollowSpeechLanguage(it) },
                                 onHandsFreeLoopChange = { viewModel.setHandsFreeVoiceLoop(it) },
-                                onSpeechLocaleChange = { viewModel.setSpeechLocaleTag(it) }
+                                onSpeechLocaleChange = { viewModel.setSpeechLocaleTag(it) },
+                                onSwitchToOfflineJarvisVoice = { viewModel.startOfflineJarvisVoiceMode() },
+                                piperReady = piperReady,
+                                piperModelInstalled = piperModelState is com.example.voice.PiperModelState.Ready
                             )
 
                             PrimaryDestination.DEVELOPER -> DeveloperScreen(
@@ -745,7 +751,14 @@ fun JarvisRootApp(
                                     openFilesOnProjects = true
                                     currentTab = PrimaryDestination.PROJECTS
                                 },
-                                onExportBackup = { viewModel.exportWorkspaceBackup() }
+                                onExportBackup = { viewModel.exportWorkspaceBackup() },
+                                piperModelState = piperModelState,
+                                piperReady = piperReady,
+                                piperError = piperError,
+                                onDownloadPiperModel = { viewModel.downloadJarvisVoice() },
+                                onDeletePiperModel = { viewModel.deleteJarvisVoice() },
+                                onTestPiperVoice = { viewModel.testJarvisVoice() },
+                                onSelectTtsEngine = { viewModel.setTtsEngine(it) }
                             )
                         }
                     }

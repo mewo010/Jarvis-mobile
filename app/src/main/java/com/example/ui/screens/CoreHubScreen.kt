@@ -35,6 +35,7 @@ import com.example.ui.theme.DeepSpaceBlack
 import com.example.ui.theme.ElectricCyan
 import com.example.update.ApkDiagnosticReport
 import com.example.update.AppUpdateState
+import com.example.voice.PiperModelState
 
 enum class HubSubTab(val label: String) {
     TASKS("TASKS"),
@@ -90,6 +91,13 @@ fun CoreHubScreen(
     onSelectModel: (String) -> Unit,
     onCreatePwaCloudflareKit: () -> Unit,
     onExportBackup: () -> Unit,
+    piperModelState: PiperModelState = PiperModelState.NotDownloaded,
+    piperReady: Boolean = false,
+    piperError: String? = null,
+    onDownloadPiperModel: () -> Unit = {},
+    onDeletePiperModel: () -> Unit = {},
+    onTestPiperVoice: () -> Unit = {},
+    onSelectTtsEngine: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val reducedMotion = rememberReducedMotion()
@@ -194,7 +202,14 @@ fun CoreHubScreen(
                         onToggleAutoCheckUpdates = onToggleAutoCheckUpdates,
                         onSelectModel = onSelectModel,
                         onCreatePwaCloudflareKit = onCreatePwaCloudflareKit,
-                        onExportBackup = onExportBackup
+                        onExportBackup = onExportBackup,
+                        piperModelState = piperModelState,
+                        piperReady = piperReady,
+                        piperError = piperError,
+                        onDownloadPiperModel = onDownloadPiperModel,
+                        onDeletePiperModel = onDeletePiperModel,
+                        onTestPiperVoice = onTestPiperVoice,
+                        onSelectTtsEngine = onSelectTtsEngine
                     )
                 }
             }

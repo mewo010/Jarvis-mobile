@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Security
@@ -75,6 +76,8 @@ import com.example.ui.theme.EmeraldOnline
 import com.example.ui.theme.GlassBorderCyan
 import com.example.update.ApkDiagnosticReport
 import com.example.update.AppUpdateState
+import com.example.voice.PiperModelState
+import com.example.voice.PiperVoiceAvailability
 import java.util.Locale
 
 @Composable
@@ -97,7 +100,14 @@ internal fun SystemDashboardTab(
     onToggleAutoCheckUpdates: (Boolean) -> Unit,
     onSelectModel: (String) -> Unit,
     onCreatePwaCloudflareKit: () -> Unit,
-    onExportBackup: () -> Unit
+    onExportBackup: () -> Unit,
+    piperModelState: PiperModelState = PiperModelState.NotDownloaded,
+    piperReady: Boolean = false,
+    piperError: String? = null,
+    onDownloadPiperModel: () -> Unit = {},
+    onDeletePiperModel: () -> Unit = {},
+    onTestPiperVoice: () -> Unit = {},
+    onSelectTtsEngine: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -471,7 +481,175 @@ internal fun SystemDashboardTab(
             }
         }
 
-        // 3. Free-Tier Gemini Model Picker
+        // 3. J.A.R.V.I.S. Offline Voice (Piper ONNX)
+        item {
+            val downloaded = piperModelState is PiperModelState.Ready
+            GlassHudCard(borderColor = if (downloaded) EmeraldOnline else ElectricCyan) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.RecordVoiceOver, contentDescription = null, tint = ElectricCyan)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("J.A.R.V.I.S. OFFLINE VOICE", style = MaterialTheme.typography.titleMedium)
+                    }
+                    StatusPill(
+                        text = when (piperModelState) {
+                            is PiperModelState.Ready -> "READY · ${piperModelState.sampleRate} Hz"
+                            is PiperModelState.Downloading -> "DOWNLOADING"
+                            is PiperModelState.Error -> "ERROR"
+                            PiperModelState.NotDownloaded -> "NOT DOWNLOADED"
+                        },
+                        accentColor = when (piperModelState) {
+                            is PiperModelState.Ready -> EmeraldOnline
+                            is PiperModelState.Error -> CrimsonAlert
+                            else -> AmberWorking
+                        }
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    "Piper VITS voice (jgkawell/jarvis, en_GB) synthesised fully on-device by ONNX Runtime. " +
+                        "The ~63 MB model is downloaded on demand into app storage — no model weights ship inside the APK.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+
+                when (piperModelState) {
+                    is PiperModelState.Downloading -> {
+                        val doneMb = String.format(Locale.US, "%.1f", piperModelState.bytesDownloaded / (1024.0 * 1024.0))
+                        val totalMb = String.format(Locale.US, "%.1f", piperModelState.totalBytes / (1024.0 * 1024.0))
+                        Text(
+                            "Downloading voice model: $doneMb / $totalMb MB",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ElectricCyan
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        LinearProgressIndicator(
+                            progress = { piperModelState.fraction },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    is PiperModelState.Ready -> {
+                        Text(
+                            "On disk: ${String.format(Locale.US, "%.1f", piperModelState.bytesOnDisk / (1024.0 * 1024.0))} MB · " +
+                                "${piperModelState.sampleRate} Hz mono PCM · ${if (piperReady) "session loaded" else "loads on first use"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = EmeraldOnline
+                        )
+                    }
+
+                    is PiperModelState.Error -> {
+                        Text(
+                            piperModelState.message,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CrimsonAlert
+                        )
+                    }
+
+                    PiperModelState.NotDownloaded -> {
+                        Text(
+                            "Not downloaded. Android system TTS is used until the model is installed.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                if (piperModelState !is PiperModelState.Downloading) {
+                    piperError?.let { error ->
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(error, style = MaterialTheme.typography.labelSmall, color = AmberWorking)
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = onDownloadPiperModel,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ElectricCyan,
+                                contentColor = DeepSpaceBlack
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("download_piper_voice_button")
+                        ) {
+                            Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(if (downloaded) "Update Voice Model" else "Download Voice Model")
+                        }
+                        OutlinedButton(
+                            onClick = onTestPiperVoice,
+                            enabled = downloaded,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("test_piper_voice_button")
+                        ) {
+                            Icon(Icons.Filled.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Test Voice")
+                        }
+                    }
+                    if (downloaded) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = onDeletePiperModel,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("delete_piper_voice_button")
+                        ) {
+                            Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Delete Voice Model")
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Text("TTS ENGINE", style = MaterialTheme.typography.labelMedium, color = ElectricCyan)
+                val selectedEngine = preferences.resolvedTtsEngine()
+                listOf(
+                    PiperVoiceAvailability.ENGINE_PIPER to "Piper J.A.R.V.I.S. (Offline)",
+                    PiperVoiceAvailability.ENGINE_ANDROID to "Android System TTS"
+                ).forEach { (engine, label) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelectTtsEngine(engine) }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = selectedEngine == engine,
+                            onClick = { onSelectTtsEngine(engine) },
+                            modifier = Modifier.testTag("tts_engine_${engine.lowercase(Locale.US)}")
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(label, style = MaterialTheme.typography.bodyMedium)
+                            if (engine == PiperVoiceAvailability.ENGINE_PIPER && !downloaded) {
+                                Text(
+                                    "Download the voice model to enable this engine.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AmberWorking
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Free-Tier Gemini Model Picker
         item {
             GlassHudCard {
                 Text("FREE-TIER GEMINI MODEL", style = MaterialTheme.typography.labelMedium, color = ElectricCyan)
@@ -662,6 +840,17 @@ internal fun SystemDashboardTab(
                     name = "Android TextToSpeech (Fallback TTS)",
                     status = if (ttsReady) "Ready (On-Device Free)" else "Initializing",
                     ok = ttsReady
+                )
+                ServiceStatusRow(
+                    name = "J.A.R.V.I.S. Piper ONNX (Offline TTS)",
+                    status = when (piperModelState) {
+                        is PiperModelState.Ready ->
+                            "Ready · ${piperModelState.sampleRate} Hz on-device (${String.format(Locale.US, "%.1f", piperModelState.bytesOnDisk / (1024.0 * 1024.0))} MB)"
+                        is PiperModelState.Downloading -> "Downloading voice model…"
+                        is PiperModelState.Error -> "Load error (Android TTS active)"
+                        PiperModelState.NotDownloaded -> "Model not downloaded (Android TTS active)"
+                    },
+                    ok = piperModelState is PiperModelState.Ready
                 )
                 ServiceStatusRow(
                     name = "Room SQLite Local Persistence",

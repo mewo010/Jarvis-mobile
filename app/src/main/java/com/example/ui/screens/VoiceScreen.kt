@@ -186,6 +186,9 @@ fun VoiceScreen(
     onFollowLanguageChange: (Boolean) -> Unit,
     onHandsFreeLoopChange: (Boolean) -> Unit,
     onSpeechLocaleChange: (String) -> Unit,
+    onSwitchToOfflineJarvisVoice: () -> Unit = {},
+    piperReady: Boolean = false,
+    piperModelInstalled: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -245,6 +248,8 @@ fun VoiceScreen(
                     title = "VOICE INTERFACE",
                     subtitle = if (isLiveMode) {
                         "Full-duplex Gemini Live native audio conversation with instant barge-in interruption"
+                    } else if (piperModelInstalled) {
+                        "J.A.R.V.I.S. Voice: SpeechRecognizer + streaming text + offline Piper ONNX synthesis"
                     } else {
                         "Standard Fallback Mode: SpeechRecognizer + Streaming Text + Android TTS"
                     },
@@ -278,8 +283,8 @@ fun VoiceScreen(
                         )
                         FilterChip(
                             selected = !isLiveMode,
-                            onClick = onSwitchToFallbackMode,
-                            label = { Text("STANDARD FALLBACK") },
+                            onClick = onSwitchToOfflineJarvisVoice,
+                            label = { Text("J.A.R.V.I.S. VOICE") },
                             leadingIcon = {
                                 Icon(Icons.Filled.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(16.dp))
                             },
@@ -293,6 +298,19 @@ fun VoiceScreen(
                                 .testTag("mode_fallback_chip")
                         )
                     }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = when {
+                            !piperModelInstalled ->
+                                "Offline J.A.R.V.I.S. voice model not downloaded — using Android system TTS. Download it in Core → System."
+                            piperReady ->
+                                "Offline Piper ONNX voice ready on-device (free, no cloud TTS)."
+                            else ->
+                                "Offline J.A.R.V.I.S. voice downloaded — the ONNX session loads on first reply."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (piperModelInstalled) EmeraldOnline else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 

@@ -7,7 +7,9 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.voice.PiperVoiceAvailability
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -26,8 +28,19 @@ data class JarvisPreferences(
     val liveModelId: String = "gemini-2.5-flash-native-audio-preview-12-2025",
     val useLiveVoiceMode: Boolean = true,
     val updateRepoSlug: String = "",
-    val autoCheckUpdates: Boolean = true
-)
+    val autoCheckUpdates: Boolean = true,
+    // "AUTO" picks Piper once its model is downloaded and Android TTS until then.
+    val ttsEngine: String = PiperVoiceAvailability.ENGINE_AUTO,
+    val piperModelDownloaded: Boolean = false,
+    val piperModelBytes: Long = 0L
+) {
+    /** The engine that should actually be used given what is present on disk. */
+    fun resolvedTtsEngine(): String =
+        PiperVoiceAvailability.resolveEngine(ttsEngine, piperModelDownloaded)
+
+    val usePiperVoice: Boolean
+        get() = resolvedTtsEngine() == PiperVoiceAvailability.ENGINE_PIPER
+}
 
 class SettingsDataStore(private val context: Context) {
     private object Keys {
@@ -44,6 +57,9 @@ class SettingsDataStore(private val context: Context) {
         val USE_LIVE_VOICE_MODE = booleanPreferencesKey("use_live_voice_mode")
         val UPDATE_REPO_SLUG = stringPreferencesKey("update_repo_slug")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+        val TTS_ENGINE = stringPreferencesKey("tts_engine")
+        val PIPER_MODEL_DOWNLOADED = booleanPreferencesKey("piper_model_downloaded")
+        val PIPER_MODEL_BYTES = longPreferencesKey("piper_model_bytes")
     }
 
     val preferencesFlow: Flow<JarvisPreferences> = context.jarvisDataStore.data.map { prefs ->
@@ -60,7 +76,10 @@ class SettingsDataStore(private val context: Context) {
             liveModelId = prefs[Keys.LIVE_MODEL_ID] ?: "gemini-2.5-flash-native-audio-preview-12-2025",
             useLiveVoiceMode = prefs[Keys.USE_LIVE_VOICE_MODE] ?: true,
             updateRepoSlug = prefs[Keys.UPDATE_REPO_SLUG] ?: "",
-            autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true
+            autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
+            ttsEngine = prefs[Keys.TTS_ENGINE] ?: PiperVoiceAvailability.ENGINE_AUTO,
+            piperModelDownloaded = prefs[Keys.PIPER_MODEL_DOWNLOADED] ?: false,
+            piperModelBytes = prefs[Keys.PIPER_MODEL_BYTES] ?: 0L
         )
     }
 
@@ -114,5 +133,21 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setAutoCheckUpdates(enabled: Boolean) {
         context.jarvisDataStore.edit { it[Keys.AUTO_CHECK_UPDATES] = enabled }
+    }
+
+    suspend fun setTtsEngine(engine: String) {
+        val normalized = when (engine) {
+            PiperVoiceAvailability.ENGINE_ANDROID,
+            PiperVoiceAvailability.ENGINE_PIPER -> engine
+            else -> PiperVoiceAvailability.ENGINE_AUTO
+        }
+        context.jarvisDataStore.edit { it[Keys.TTS_ENGINE] = normalized }
+    }
+
+    suspend fun setPiperModelStatus(downloaded: Boolean, bytesOnDisk: Long) {
+        context.jarvisDataStore.edit {
+            it[Keys.PIPER_MODEL_DOWNLOADED] = downloaded
+            it[Keys.PIPER_MODEL_BYTES] = bytesOnDisk.coerceAtLeast(0L)
+        }
     }
 }

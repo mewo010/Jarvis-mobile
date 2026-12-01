@@ -100,4 +100,7 @@ class JarvisRepository(
     suspend fun setUseLiveVoiceMode(enabled: Boolean) = settingsDataStore.setUseLiveVoiceMode(enabled)
     suspend fun setUpdateRepoSlug(repoSlug: String) = settingsDataStore.setUpdateRepoSlug(repoSlug)
     suspend fun setAutoCheckUpdates(enabled: Boolean) = settingsDataStore.setAutoCheckUpdates(enabled)
+    suspend fun setTtsEngine(engine: String) = settingsDataStore.setTtsEngine(engine)
+    suspend fun setPiperModelStatus(downloaded: Boolean, bytesOnDisk: Long) =
+        settingsDataStore.setPiperModelStatus(downloaded, bytesOnDisk)
 }

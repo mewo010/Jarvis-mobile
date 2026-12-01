@@ -43,13 +43,19 @@ import com.example.update.AppUpdateChecker
 import com.example.update.AppUpdateState
 import java.io.File
 import com.example.voice.JarvisVoiceManager
+import com.example.voice.PiperModelState
+import com.example.voice.PiperTtsEngine
+import com.example.voice.PiperVoiceAvailability
+import com.example.voice.PiperVoiceModelManager
 import com.example.voice.ReasoningFilter
 import com.example.voice.StreamingSentenceSplitter
 import com.example.voice.VoiceOption
 import com.example.voice.VoiceTurnMetrics
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -89,7 +95,17 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val researchRepository = WebResearchRepository()
     private val updateChecker = AppUpdateChecker()
     private val apkInstaller = ApkPackageInstaller(application)
-    val voiceManager = JarvisVoiceManager(application)
+
+    // Offline J.A.R.V.I.S. voice (Piper ONNX). The ~63 MB model is downloaded on demand into
+    // filesDir/voices/jarvis; nothing model-sized is bundled in the APK.
+    val piperModels = PiperVoiceModelManager(application)
+    val piperTts = PiperTtsEngine(application)
+    private var piperDownloadJob: Job? = null
+
+    val voiceManager = JarvisVoiceManager(application.applicationContext, piperTts)
+    val piperModelState: StateFlow<PiperModelState> = piperModels.state
+    val piperReady: StateFlow<Boolean> = piperTts.isReady
+    val piperError: StateFlow<String?> = piperTts.lastError
     val firebaseInitState: StateFlow<com.example.ai.FirebaseInitState> = com.example.ai.FirebaseBootstrap.state
     val appCheckDebugToken: StateFlow<String?> = com.example.ai.AppCheckState.debugToken
 
@@ -154,6 +170,16 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     init {
         com.example.ai.getAppCheckDebugToken(application)
         updateChecker.let { AppUpdateChecker.cleanupPendingApks(application) }
+        // Keep the TTS routing and the persisted model state in sync with what is on disk.
+        viewModelScope.launch {
+            repository.preferences.collect { prefs ->
+                voiceManager.usePiperVoice = prefs.usePiperVoice
+                val installed = piperModels.isInstalled()
+                if (prefs.piperModelDownloaded != installed) {
+                    repository.setPiperModelStatus(installed, piperModels.bytesOnDisk())
+                }
+            }
+        }
         viewModelScope.launch {
             val prefs = repository.preferences.first()
             val effectiveRepo = prefs.updateRepoSlug.ifBlank { BuildConfig.GITHUB_REPO }
@@ -705,6 +731,72 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun stopVoiceListening() = voiceManager.stopListening()
     fun interruptSpeech() = voiceManager.stopSpeaking()
+
+    // Offline J.A.R.V.I.S. voice (Piper ONNX) controls
+    fun downloadJarvisVoice() {
+        if (piperDownloadJob?.isActive == true) return
+        piperDownloadJob = viewModelScope.launch {
+            val replacing = piperModels.isInstalled()
+            val result = piperModels.download(force = replacing)
+            val installed = piperModels.isInstalled()
+            repository.setPiperModelStatus(installed, piperModels.bytesOnDisk())
+            if (installed) {
+                piperTts.resetLoadFailure()
+                withContext(Dispatchers.Default) { piperTts.initialize() }
+                val mb = String.format(java.util.Locale.US, "%.1f", piperModels.bytesOnDisk() / (1024.0 * 1024.0))
+                _statusBanner.value = if (replacing) {
+                    "J.A.R.V.I.S. voice model updated ($mb MB on disk)."
+                } else {
+                    "J.A.R.V.I.S. offline voice downloaded ($mb MB). Piper is now the selected TTS engine."
+                }
+                repository.setTtsEngine(PiperVoiceAvailability.ENGINE_PIPER)
+            } else {
+                _lastError.value = result.exceptionOrNull()?.localizedMessage
+                    ?: "J.A.R.V.I.S. voice download failed. Android system TTS stays active."
+            }
+        }
+    }
+
+    fun deleteJarvisVoice() {
+        piperDownloadJob?.cancel()
+        piperDownloadJob = null
+        voiceManager.stopSpeaking()
+        val removed = piperModels.delete()
+        piperTts.unload()
+        viewModelScope.launch {
+            repository.setPiperModelStatus(false, 0L)
+            repository.setTtsEngine(PiperVoiceAvailability.ENGINE_ANDROID)
+        }
+        val mb = String.format(java.util.Locale.US, "%.1f", removed / (1024.0 * 1024.0))
+        _statusBanner.value = "J.A.R.V.I.S. voice model deleted ($mb MB freed). Android TTS stays active."
+    }
+
+    fun testJarvisVoice() {
+        if (!piperModels.isInstalled()) {
+            _lastError.value = "Download the J.A.R.V.I.S. voice model first."
+            return
+        }
+        piperTts.resetLoadFailure()
+        piperTts.warmUp()
+        speakText("Systems online. J.A.R.V.I.S. offline voice synthesis is operational.")
+    }
+
+    fun setTtsEngine(engine: String) {
+        viewModelScope.launch { repository.setTtsEngine(engine) }
+    }
+
+    /** Voice screen: J.A.R.V.I.S. Voice (Offline Piper) instead of Gemini Live. */
+    fun startOfflineJarvisVoiceMode() {
+        voiceManager.stopSpeaking()
+        liveVoiceClient.endSession()
+        viewModelScope.launch {
+            repository.setUseLiveVoiceMode(false)
+            if (piperModels.isInstalled()) {
+                piperTts.resetLoadFailure()
+                repository.setTtsEngine(PiperVoiceAvailability.ENGINE_PIPER)
+            }
+        }
+    }
 
     fun speakText(text: String) {
         viewModelScope.launch {
@@ -1509,8 +1601,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         super.onCleared()
         installResultWatchdog?.cancel()
         apkInstaller.unregisterActiveReceiver()
+        piperDownloadJob?.cancel()
         liveVoiceClient.release()
         voiceManager.release()
+        piperTts.release()
     }
 }
 

@@ -131,6 +131,9 @@ dependencies {
   implementation(libs.logging.interceptor)
   implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
+  // On-device Piper (VITS) inference for the offline J.A.R.V.I.S. voice. The ~63 MB voice
+  // model itself is downloaded on demand, never bundled in the APK.
+  implementation(libs.onnxruntime.android)
   // implementation(libs.play.services.location)
   implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)
